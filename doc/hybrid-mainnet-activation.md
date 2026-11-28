@@ -1,11 +1,14 @@
 # Mainnet hybrid activation runbook
 
-**Not an activation notice.** Block **10,000** is a planning target only. The
-current binaries use existing public rules. Never pass the regtest options to
-a production daemon, change consensus on one server at a time, or infer from
-the version number that a node has activated.
+**Release status:** [Core 2.1.0](https://github.com/pacificao/agrarian-core/releases/tag/v2.1.0)
+and later schedule the new mainnet rules at block **10,000**. Mainnet uses
+the old rules through block 9,999. This document is a rehearsal and rollout
+checklist, not confirmation that mainnet has crossed the boundary. Never
+pass the regtest options to a production daemon or infer activation from its
+binary version. For the live tip and exchange launch gates see the
+[integration guide](https://agrariancoin.com/exchange-integration).
 
-## Before building an activation release
+## Original pre-release gates and rehearsal references
 
 1. Complete both normal and delayed-modifier multi-peer rehearsals. Require
    agreement on a competing branch with a branch-local stake origin, on a tie,

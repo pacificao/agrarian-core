@@ -1,8 +1,10 @@
-# Independent hybrid retarget — staging candidate
+# Independent hybrid retarget — historical staging notes
 
-Mainnet and public testnet activation are **disabled** in this branch. Only a
-disposable regtest can opt in via `-regtestsplitdifficultyheight=<height>`.
-Do not release these artifacts as a mainnet activation build.
+The notes below describe the original staging fixtures, not live network
+parameters. The [2.1.0 mainnet release](https://github.com/pacificao/agrarian-core/releases/tag/v2.1.0)
+later scheduled activation at block **10,000**. The regtest switch below is
+for disposable fixtures only. See the [activation runbook](hybrid-mainnet-activation.md)
+and [integration guide](https://agrariancoin.com/exchange-integration).
 
 ## Proposed rule
 
