@@ -105,7 +105,8 @@ private Q_SLOTS:
     {
         const QVersionNumber installed(2, 1, 9);
         auto url = [&](const QByteArray& json) { return desktopupdate::releaseUrl(json, installed); };
-        QCOMPARE(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.1.10","html_url":"https://example.invalid/"})"),
+        // Older moc preprocessors mistake // in raw string literals for comments.
+        QCOMPARE(url("{\"draft\":false,\"prerelease\":false,\"tag_name\":\"v2.1.10\",\"html_url\":\"https://example.invalid/\"}"),
                  QUrl("https://github.com/pacificao/agrarian-core/releases/tag/v2.1.10"));
         QVERIFY(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.1.9"})").isEmpty());
         QVERIFY(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.0.99"})").isEmpty());
