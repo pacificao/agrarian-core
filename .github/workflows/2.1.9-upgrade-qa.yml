@@ -1,0 +1,64 @@
+name: 2.1.9 cross-version upgrade QA
+
+on:
+  push:
+    branches: [qa/2.1.9-upgrade]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu
+            runner: ubuntu-24.04
+          - platform: windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-${{ matrix.platform }}-x64
+          run-id: 46237694280
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify and compare Ubuntu release packages
+        if: matrix.platform == 'ubuntu'
+        shell: bash
+        run: |
+          expected=e6584e06a1447d973edfaeec431e23cef6b502ea
+          test "$(head -n1 candidate/BUILD-INFO.txt)" = "commit=$expected"
+          (cd candidate && sha256sum --check --strict SHA256SUMS)
+          curl --fail --location --silent --show-error --retry 2 -o previous.tar.gz https://github.com/pacificao/agrarian-core/releases/download/v2.1.8/agrarian-ubuntu-24.04-x64.tar.gz
+          echo '5c4c47fd9890d507b2eb67f3c63e99da3b194418f780d0558a10891c10233ef7  previous.tar.gz' | sha256sum -c -
+          mkdir previous current
+          tar -xzf previous.tar.gz -C previous
+          tar -xzf candidate/agrarian-ubuntu-24.04-x64.tar.gz -C current
+          python3 test/functional/release_upgrade_smoke.py --old previous/agrarian/bin/agrariand --new current/agrarian/bin/agrariand
+      - name: Verify and compare Windows release packages
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = 'commit=e6584e06a1447d973edfaeec431e23cef6b502ea'
+          if ((Get-Content candidate/BUILD-INFO.txt -TotalCount 1) -cne $expected) { throw 'Wrong candidate commit' }
+          $current = (Resolve-Path candidate/agrarian-2.1.9-win64-setup.exe).Path
+          $currentHash = ((Get-Content -LiteralPath candidate/SHA256SUMS -Raw).Trim() -split '\s+', 2)[0]
+          if ((Get-FileHash -LiteralPath $current).Hash -ine $currentHash) { throw 'Bad candidate SHA-256' }
+          $previous = Join-Path $env:RUNNER_TEMP 'agrarian-2.1.8-win64-setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/pacificao/agrarian-core/releases/download/v2.1.8/agrarian-2.1.8-win64-setup.exe' -OutFile $previous
+          if ((Get-FileHash -LiteralPath $previous).Hash -ine '7ee3fcd02991621eda4b9944f009fcfab098aa6749f9c5497ed48f35922e740f') { throw 'Bad previous installer SHA-256' }
+          $oldDest = Join-Path $env:RUNNER_TEMP 'agr-old'
+          $newDest = Join-Path $env:RUNNER_TEMP 'agr-new'
+          if ((Start-Process -FilePath $previous -ArgumentList "/S /D=$oldDest" -Wait -PassThru).ExitCode -ne 0) { throw 'Old installer failed' }
+          if ((Start-Process -FilePath $current -ArgumentList "/S /D=$newDest" -Wait -PassThru).ExitCode -ne 0) { throw 'New installer failed' }
+          python test/functional/release_upgrade_smoke.py --old "$oldDest/daemon/agrariand.exe" --new "$newDest/daemon/agrariand.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Cross-version upgrade QA failed' }
