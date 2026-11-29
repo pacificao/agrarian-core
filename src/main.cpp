@@ -6581,16 +6581,14 @@ bool static ProcessMessage(CNode* pfrom, string strCommand, CDataStream& vRecv, 
         CInv inv(MSG_BLOCK, hashBlock);
         LogPrint("net", "received block %s peer=%d\n", inv.hash.ToString(), pfrom->id);
 
-        //sometimes we will be sent their most recent block and its not the one we want, in that case tell where we are
+        // Peers may announce their tip before we have its parent. getblocks
+        // excludes its stop hash, so stopping at the parent can omit both
+        // the missing parent and the tip from the final inventory batch.
         if (!mapBlockIndex.count(block.hashPrevBlock)) {
-            if (find(pfrom->vBlockRequested.begin(), pfrom->vBlockRequested.end(), hashBlock) != pfrom->vBlockRequested.end()) {
-                //we already asked for this block, so lets work backwards and ask for the previous block
-                pfrom->PushMessage("getblocks", chainActive.GetLocator(), block.hashPrevBlock);
-                pfrom->vBlockRequested.push_back(block.hashPrevBlock);
-            } else {
-                //ask to sync to this block
-                pfrom->PushMessage("getblocks", chainActive.GetLocator(), hashBlock);
-                pfrom->vBlockRequested.push_back(hashBlock);
+            const CBlockIndex* tip = chainActive.Tip();
+            if (tip && pfrom->hashLastCatchUpTip != tip->GetBlockHash()) {
+                pfrom->hashLastCatchUpTip = tip->GetBlockHash();
+                pfrom->PushMessage("getblocks", chainActive.GetLocator(), uint256(0));
             }
         } else {
             pfrom->AddInventoryKnown(inv);
