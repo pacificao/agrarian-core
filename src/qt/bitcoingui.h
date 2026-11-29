@@ -134,6 +134,8 @@ private:
     QAction* toggleMiningAction;
     QAction* poolMiningAction{nullptr};
     PoolMiningDialog* poolMiningDialog{nullptr};
+    bool startupUpdateScheduled{false};
+    void checkDesktopUpdate();
 
     QSystemTrayIcon* trayIcon;
     QMenu* trayIconMenu;

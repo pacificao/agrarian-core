@@ -4,6 +4,7 @@
 #include "pooldestination.h"
 
 #include "addresstablemodel.h"
+#include "base58.h"
 #include "chainparams.h"
 #include "util.h"
 #include "walletmodel.h"
@@ -15,6 +16,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -48,20 +50,23 @@ PoolMiningDialog::PoolMiningDialog(QWidget* parent) : QDialog(parent),
     disableCpuThermal(new QCheckBox(tr("Disable CPU Thermal Guard for this run"), this)),
     disableGpuThermal(new QCheckBox(tr("Disable GPU Thermal Guard for this run"), this)),
     cpuThermal(new QLabel(this)), gpuThermal(new QLabel(this)),
-    status(new QLabel(this)), payoutAddress(new QLabel(this)),
+    status(new QLabel(this)), payoutAddress(new QLineEdit(this)),
+    resetPayout(new QPushButton(tr("Use wallet address"), this)),
     start(new QPushButton(tr("&Start pool mining"), this)),
     stop(new QPushButton(tr("S&top mining"), this)), output(new QPlainTextEdit(this))
 {
     setWindowTitle(tr("All The Acronyms · Pool mining"));
-    auto* description = new QLabel(tr("Mine AGR and receive pool payouts in this wallet. Mining uses power and produces heat. Payouts depend on pool blocks and are not guaranteed."), this);
+    auto* description = new QLabel(tr("Mine AGR to your wallet or enter another AGR address. Mining uses power and produces heat. Pool payouts are not guaranteed."), this);
     description->setWordWrap(true);
     auto* support = new QLabel(firstPartyPreview()
-        ? tr("Test mode: choose CPU, GPU, or both. Mining stops when you close this window or quit Agrarian Core.")
-        : tr("Choose CPU, GPU, or both. Mining stops when you close this window or quit Agrarian Core."), this);
+        ? tr("Test mode. Closing this panel does not stop mining. Reopen it to stop, or close the main wallet window.")
+        : tr("Closing this panel does not stop mining. Reopen it to stop, or close the main wallet window."), this);
     support->setWordWrap(true);
 
-    payoutAddress->setTextFormat(Qt::PlainText);
-    payoutAddress->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    payoutAddress->setObjectName(QStringLiteral("poolPayoutAddress"));
+    payoutAddress->setMaxLength(128);
+    payoutAddress->setPlaceholderText(tr("Wallet address created when you start mining"));
+    payoutAddress->setToolTip(tr("Leave blank to use your wallet. A custom address applies to this wallet session only. Stop mining before changing it."));
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     output->setReadOnly(true);
@@ -129,7 +134,12 @@ PoolMiningDialog::PoolMiningDialog(QWidget* parent) : QDialog(parent),
     form->addRow(disableGpuThermal);
     form->addRow(tr("CPU Thermal Guard:"), cpuThermal);
     form->addRow(tr("GPU Thermal Guard:"), gpuThermal);
-    form->addRow(tr("Payout address:"), payoutAddress);
+    auto* payoutRow = new QHBoxLayout();
+    payoutRow->addWidget(payoutAddress, 1);
+    payoutRow->addWidget(resetPayout);
+    auto* payoutLabel = new QLabel(tr("Payout &address:"), this);
+    payoutLabel->setBuddy(payoutAddress);
+    form->addRow(payoutLabel, payoutRow);
     form->addRow(support);
     form->addRow(start, stop);
     form->addRow(status);
@@ -138,8 +148,11 @@ PoolMiningDialog::PoolMiningDialog(QWidget* parent) : QDialog(parent),
 
     start->setAutoDefault(false);
     stop->setAutoDefault(false);
+    stop->setObjectName(QStringLiteral("poolStopMining"));
+    resetPayout->setAutoDefault(false);
     connect(start, &QPushButton::clicked, this, &PoolMiningDialog::startMining);
     connect(stop, &QPushButton::clicked, this, &PoolMiningDialog::stopMining);
+    connect(resetPayout, &QPushButton::clicked, this, &PoolMiningDialog::useWalletAddress);
     connect(cpuChoice, &QCheckBox::toggled, this, &PoolMiningDialog::updateControls);
     connect(gpuChoice, &QCheckBox::toggled, this, &PoolMiningDialog::updateControls);
     connect(windowsProxy, &QCheckBox::toggled, this, [this](bool checked) {
@@ -166,15 +179,25 @@ void PoolMiningDialog::setWallet(WalletModel* model)
     if (wallet != model) {
         stopMining();
         wallet = model;
+        useWalletAddress();
     }
-    const QString saved = QSettings().value(addressSetting).toString();
-    payoutAddress->setText(wallet && wallet->ownsSpendableAddress(saved) ? saved : tr("Created when you start mining"));
     if (!isMining()) {
         status->setText(QFileInfo(minerPath()).isExecutable()
             ? tr("Ready. Mining will only start when you click Start.")
             : tr("This package does not include the required mining worker."));
     }
     updateControls();
+}
+
+void PoolMiningDialog::useWalletAddress()
+{
+    const QString saved = QSettings().value(addressSetting).toString();
+    payoutAddress->setText(wallet && wallet->ownsSpendableAddress(saved) ? saved : QString());
+}
+
+bool PoolMiningDialog::validPayoutAddress(const QString& address)
+{
+    return CBitcoinAddress(address.toStdString()).IsValid();
 }
 
 bool PoolMiningDialog::isMining() const
@@ -233,6 +256,7 @@ void PoolMiningDialog::startMining()
     if (!wallet || isMining() || poolEndpoint().isEmpty() ||
         (Params().NetworkID() != CBaseChainParams::MAIN && !firstPartyPreview()))
         return;
+    const QPointer<WalletModel> startingWallet(wallet);
     if (GetBoolArg("-gen", false)) {
         status->setText(tr("Stop solo mining before starting pool mining."));
         return;
@@ -272,17 +296,31 @@ void PoolMiningDialog::startMining()
     if (overrideProxy && QMessageBox::warning(this, tr("Override CPU low-load limit?"),
             tr("A Windows system temperature estimate can miss CPU overheating. Only continue if you can monitor your CPU temperature separately. Thermal Guard will still pause if the estimate is missing or too warm. This override lasts for this mining run only."),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    if (!wallet || wallet != startingWallet || isMining()) return;
 
     QSettings settings;
-    QString address = settings.value(addressSetting).toString();
-    if (!wallet->ownsSpendableAddress(address)) {
-        address = wallet->getAddressTableModel()->addRow(AddressTableModel::Receive, tr("Pool mining payouts"), QString());
-    }
-    if (!wallet || !wallet->ownsSpendableAddress(address)) {
-        status->setText(tr("Could not create a payout address controlled by this wallet. Mining was not started."));
+    QString address = payoutAddress->text().trimmed();
+    if (!address.isEmpty() && !validPayoutAddress(address)) {
+        status->setText(tr("Enter a valid AGR payout address for this network, or use your wallet address. Mining was not started."));
         return;
     }
-    settings.setValue(addressSetting, address);
+    if (!address.isEmpty() && !wallet->ownsSpendableAddress(address) &&
+        QMessageBox::question(this, tr("Use an external payout address?"),
+            tr("Pool payouts will go to %1, which this wallet does not control. Confirm the address before starting.").arg(address),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
+    if (!wallet || wallet != startingWallet || isMining()) return;
+    if (address.isEmpty()) {
+        useWalletAddress();
+        address = payoutAddress->text();
+        if (address.isEmpty()) {
+            address = wallet->getAddressTableModel()->addRow(AddressTableModel::Receive, tr("Pool mining payouts"), QString());
+        }
+        if (!wallet || wallet != startingWallet || !wallet->ownsSpendableAddress(address)) {
+            status->setText(tr("Could not create a payout address controlled by this wallet. Mining was not started."));
+            return;
+        }
+        settings.setValue(addressSetting, address);
+    }
     settings.setValue(threadSetting, threadCount->value());
     settings.setValue(cpuLimitSetting, cpuLimit->value());
     settings.setValue(gpuLimitSetting, gpuLimit->value());
@@ -337,12 +375,6 @@ void PoolMiningDialog::stopMining()
     updateControls();
 }
 
-void PoolMiningDialog::done(int result)
-{
-    stopMining();
-    QDialog::done(result);
-}
-
 void PoolMiningDialog::updateControls()
 {
     const bool running = isMining();
@@ -353,6 +385,8 @@ void PoolMiningDialog::updateControls()
                       (cpuChoice->isChecked() || gpuChoice->isChecked()) &&
                       miner.isFile() && miner.isExecutable() && !miner.isSymLink());
     stop->setEnabled(running);
+    payoutAddress->setReadOnly(running || !wallet);
+    resetPayout->setEnabled(wallet && !running);
     cpuChoice->setEnabled(!running);
     gpuChoice->setEnabled(!running);
     threadCount->setEnabled(!running && cpuChoice->isChecked());

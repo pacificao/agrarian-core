@@ -151,6 +151,7 @@ BITCOIN_QT_H = \
   qt/bitcoinunits.h \
   qt/blockexplorer.h \
   qt/clientmodel.h \
+  qt/desktopupdate.h \
   qt/coincontroldialog.h \
   qt/coincontroltreewidget.h \
   qt/csvmodelwriter.h \

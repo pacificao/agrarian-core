@@ -67,6 +67,26 @@ The wallet build is sensitive to tool version mismatches:
 The helper scripts keep those rules in one place so the build is repeatable on a
 fresh server.
 
+Desktop mining and updates
+--------------------------
+
+Closing the Pool mining panel hides it without stopping CPU or GPU workers.
+Reopen it to stop mining, or close the main wallet window. Restarting the
+wallet never starts mining automatically.
+
+The payout field defaults to an address controlled by the desktop wallet.
+If needed, the wallet generates one when you start. To use an external AGR
+address, stop mining, enter the destination and confirm it when you start
+again. The override lasts for the current wallet session; choose **Use wallet
+address** to switch back sooner. Already submitted work keeps its original
+payout destination.
+
+On mainnet, the desktop wallet checks GitHub at startup for a newer stable
+Agrarian Core release. It never downloads or runs the installer automatically.
+The prompt opens the official release page, where you can verify the signed
+checksums before installing. To opt out, add `checkupdates=0` to
+`agrarian.conf` or start the wallet with `-checkupdates=0`.
+
 Expected artifacts
 ------------------
 

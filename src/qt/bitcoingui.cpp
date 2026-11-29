@@ -9,6 +9,8 @@
 #include "bitcoinunits.h"
 #include "chainparams.h"
 #include "clientmodel.h"
+#include "clientversion.h"
+#include "desktopupdate.h"
 #include "guiconstants.h"
 #include "guiutil.h"
 #include "miner.h"
@@ -43,6 +45,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #if QT_VERSION < QT_VERSION_CHECK(5, 0, 0)
 #include <QDesktopWidget>
 #endif
@@ -52,6 +55,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QSettings>
@@ -646,6 +653,12 @@ void BitcoinGUI::setClientModel(ClientModel* clientModel)
 #endif // ENABLE_WALLET
         unitDisplayControl->setOptionsModel(clientModel->getOptionsModel());
         updateMiningAction();
+        if (walletFrame && !startupUpdateScheduled &&
+            Params().NetworkID() == CBaseChainParams::MAIN && GetBoolArg("-checkupdates", true) &&
+            GetArg("-connect", std::string{}) != "0") {
+            startupUpdateScheduled = true;
+            QTimer::singleShot(1500, this, &BitcoinGUI::checkDesktopUpdate);
+        }
 
         //Show trayIcon
         if (trayIcon)
@@ -660,6 +673,51 @@ void BitcoinGUI::setClientModel(ClientModel* clientModel)
             trayIconMenu->clear();
         }
     }
+}
+
+void BitcoinGUI::checkDesktopUpdate()
+{
+    if (!clientModel || !clientModel->getOptionsModel()) return;
+    QNetworkProxy proxy;
+    const bool walletProxy = clientModel->getOptionsModel()->getProxySettings(proxy);
+    // Do not make a direct HTTPS request in explicitly restricted network modes.
+    if (!walletProxy &&
+        (mapArgs.count("-onlynet") || mapArgs.count("-onion"))) return;
+    auto* manager = new QNetworkAccessManager(this);
+    if (walletProxy) manager->setProxy(proxy);
+    QNetworkRequest request(QUrl(QStringLiteral(
+        "https://api.github.com/repos/pacificao/agrarian-core/releases/latest")));
+#if QT_VERSION >= QT_VERSION_CHECK(5, 9, 0)
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+#endif
+    request.setRawHeader("Accept", "application/vnd.github+json");
+    request.setRawHeader("User-Agent", "Agrarian-Core-Desktop");
+    auto* reply = manager->get(request);
+    reply->setReadBufferSize(desktopupdate::maxResponse + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > desktopupdate::maxResponse) reply->abort();
+    });
+    QTimer::singleShot(8000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
+    connect(reply, &QNetworkReply::finished, this, [this, manager, reply] {
+        manager->deleteLater();
+        if (!clientModel || ShutdownRequested() || reply->error() != QNetworkReply::NoError ||
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
+        const auto url = desktopupdate::releaseUrl(reply->readAll(),
+            QVersionNumber(CLIENT_VERSION_MAJOR, CLIENT_VERSION_MINOR, CLIENT_VERSION_REVISION));
+        if (url.isEmpty()) return;
+        auto* prompt = new QMessageBox(QMessageBox::Information, tr("Agrarian Core update available"),
+            tr("Agrarian Core %1 is available. Open the official release page for signed checksums and downloads. "
+               "Back up your wallet and quit Agrarian Core before installing.").arg(url.fileName()),
+            QMessageBox::NoButton, this);
+        prompt->setAttribute(Qt::WA_DeleteOnClose);
+        auto* download = prompt->addButton(tr("Open release page"), QMessageBox::AcceptRole);
+        auto* later = prompt->addButton(tr("Later"), QMessageBox::RejectRole);
+        prompt->setDefaultButton(later);
+        connect(prompt, &QDialog::finished, this, [prompt, download, url](int) {
+            if (prompt->clickedButton() == download) QDesktopServices::openUrl(url);
+        });
+        prompt->open();
+    });
 }
 
 #ifdef ENABLE_WALLET
@@ -1208,6 +1266,12 @@ void BitcoinGUI::changeEvent(QEvent* e)
 
 void BitcoinGUI::closeEvent(QCloseEvent* event)
 {
+#ifdef ENABLE_WALLET
+    if (poolMiningDialog) {
+        poolMiningDialog->stopMining();
+        poolMiningDialog->hide();
+    }
+#endif
 #ifndef Q_OS_MAC // Ignored on Mac
     if (clientModel && clientModel->getOptionsModel()) {
         if (!clientModel->getOptionsModel()->getMinimizeOnClose()) {

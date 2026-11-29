@@ -2,11 +2,14 @@
 
 #include "poolminingdialog.h"
 
+#include "base58.h"
 #include "chainparams.h"
+#include "desktopupdate.h"
 #include "util.h"
 
 #include <QPlainTextEdit>
 #include <QCheckBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
@@ -49,6 +52,69 @@ private Q_SLOTS:
             QVERIFY(!button->isEnabled());
         page.close();
         QVERIFY(!page.isMining());
+    }
+
+    void miningContinuesWhenPanelClosesAndStopsOnRequest()
+    {
+#ifdef Q_OS_WIN
+        const QString program = qEnvironmentVariable("SystemRoot", "C:\\Windows") + "/System32/ping.exe";
+        const QStringList args{"-n", "30", "127.0.0.1"};
+#else
+        const QString program = QStringLiteral("/bin/sleep");
+        const QStringList args{"30"};
+#endif
+        PoolMiningDialog page;
+        page.show();
+        const auto workers = page.findChildren<QProcess*>();
+        QCOMPARE(workers.size(), 2);
+        for (auto* worker : workers) {
+            worker->start(program, args);
+            QVERIFY(worker->waitForStarted(2000));
+        }
+        QVERIFY(page.isMining());
+        page.reject();
+        QVERIFY(!page.isVisible());
+        QVERIFY(page.isMining());
+        page.show();
+        page.close();
+        QVERIFY(!page.isVisible());
+        QVERIFY(page.isMining());
+        page.show();
+        auto* stop = page.findChild<QPushButton*>(QStringLiteral("poolStopMining"));
+        QVERIFY(stop && stop->isEnabled());
+        stop->click();
+        QVERIFY(!page.isMining());
+    }
+
+    void payoutValidationRejectsWrongNetwork()
+    {
+        CKeyID keyId;
+        const auto mainAddress = QString::fromStdString(CBitcoinAddress(keyId).ToString());
+        SelectParams(CBaseChainParams::REGTEST);
+        const auto regtestAddress = QString::fromStdString(CBitcoinAddress(keyId).ToString());
+        const bool mainOnRegtest = PoolMiningDialog::validPayoutAddress(mainAddress);
+        const bool regtestOnRegtest = PoolMiningDialog::validPayoutAddress(regtestAddress);
+        SelectParams(CBaseChainParams::MAIN);
+        QVERIFY(!mainOnRegtest);
+        QVERIFY(regtestOnRegtest);
+        QVERIFY(PoolMiningDialog::validPayoutAddress(mainAddress));
+        QVERIFY(!PoolMiningDialog::validPayoutAddress(QStringLiteral("not-an-address")));
+    }
+
+    void releaseCheckOnlyOffersNewerStableVersionsOnTheOfficialPage()
+    {
+        const QVersionNumber installed(2, 1, 9);
+        auto url = [&](const QByteArray& json) { return desktopupdate::releaseUrl(json, installed); };
+        QCOMPARE(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.1.10","html_url":"https://example.invalid/"})"),
+                 QUrl("https://github.com/pacificao/agrarian-core/releases/tag/v2.1.10"));
+        QVERIFY(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.1.9"})").isEmpty());
+        QVERIFY(url(R"({"draft":false,"prerelease":false,"tag_name":"v2.0.99"})").isEmpty());
+        QVERIFY(url(R"({"draft":false,"prerelease":true,"tag_name":"v3.0.0"})").isEmpty());
+        QVERIFY(url(R"({"draft":true,"prerelease":false,"tag_name":"v3.0.0"})").isEmpty());
+        QVERIFY(url(R"({"tag_name":"v3.0.0"})").isEmpty());
+        QVERIFY(url(R"({"draft":false,"prerelease":false,"tag_name":"v3.0.0/../anything"})").isEmpty());
+        QVERIFY(url(QByteArray(desktopupdate::maxResponse + 1, ' ')).isEmpty());
+        QVERIFY(url("{invalid").isEmpty());
     }
 
     void miningLogSetsForegroundAndBackground()

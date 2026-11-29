@@ -9,6 +9,7 @@
 #include <QStringList>
 
 class QLabel;
+class QLineEdit;
 class QCheckBox;
 class QPlainTextEdit;
 class QProcess;
@@ -23,17 +24,16 @@ public:
     ~PoolMiningDialog() override;
 
     void setWallet(WalletModel* model);
+    void stopMining();
     bool isMining() const;
     static QString poolEndpoint();
     static bool firstPartyPreview();
     static QStringList firstPartyArguments(const QString& payout, bool gpu, const QString& kernel, int threads = 1);
-
-protected:
-    void done(int result) override;
+    static bool validPayoutAddress(const QString& address);
 
 private:
     void startMining();
-    void stopMining();
+    void useWalletAddress();
     void updateControls();
     void attachWorker(QProcess* worker, bool gpu);
     void readOutput(QProcess* worker, bool gpu, bool flush = false);
@@ -57,7 +57,8 @@ private:
     QLabel* cpuThermal;
     QLabel* gpuThermal;
     QLabel* status;
-    QLabel* payoutAddress;
+    QLineEdit* payoutAddress;
+    QPushButton* resetPayout;
     QPushButton* start;
     QPushButton* stop;
     QPlainTextEdit* output;
