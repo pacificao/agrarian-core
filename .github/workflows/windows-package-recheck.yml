@@ -2,7 +2,7 @@ name: Windows desktop package recheck
 
 on:
   push:
-    branches: [review/desktop-win-retest]
+    branches: [review/desktop-2110-windows-fixture]
 
 permissions:
   actions: read
@@ -19,15 +19,15 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-windows-x64
-          run-id: 45063650855
+          run-id: 46305250907
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/wallet-candidate
-      - name: Verify existing 2.1.3 installer
+      - name: Retest the previous desktop candidate with the fixed fixture
         shell: pwsh
         run: |
           $parameters = @{
             ArtifactDirectory = Join-Path $env:RUNNER_TEMP 'wallet-candidate'
             Destination = Join-Path $env:RUNNER_TEMP 'agrarian-installed'
-            ExpectedCommit = 'c1dea6ba6a58b11fbfa3a5f3949c040b4fcb9636'
+            ExpectedCommit = 'bcba6312a0f4c1237a3393b48381bb5406c0dcc5'
           }
           & ./test/functional/windows_package_smoke.ps1 @parameters
