@@ -1,0 +1,32 @@
+name: Windows game payment pipe smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [release/2.1.11-game-payments]
+    paths:
+      - .github/workflows/game-payment-windows-pipe.yml
+      - src/wallet/gamepaymentwinpipe.*
+      - test/functional/windows_game_payment_pipe.cpp
+
+permissions:
+  contents: read
+
+jobs:
+  windows-pipe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile and exercise the native pipe
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'Visual Studio C++ compiler not found' }
+          $dev = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
+          $build = 'call "{0}" -arch=x64 -host_arch=x64 && cl.exe /nologo /std:c++17 /EHsc /W4 /WX /I src src\wallet\gamepaymentwinpipe.cpp test\functional\windows_game_payment_pipe.cpp /Fe:game-payment-pipe-test.exe advapi32.lib && game-payment-pipe-test.exe' -f $dev
+          & cmd.exe /d /c $build
+          exit $LASTEXITCODE

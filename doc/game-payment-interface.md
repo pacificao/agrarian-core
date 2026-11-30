@@ -6,9 +6,9 @@ development branch includes an internal journal and regtest-only wallet paths
 for exact quotes, signing, sealing, relay and seller address proof. It also
 includes a shared frame decoder, strict request parser, single-use session
 challenge, and in-memory regtest pairing registry with wallet/network scope
-checks and revocation. A Linux listener helper exists but is not started by
-Qt. No payment RPC or desktop endpoint is active. Do not enable legacy cookie
-RPC as a game fallback.
+checks and revocation. Native Linux socket and Windows pipe helpers exist but
+are not started by Qt. No payment RPC or desktop endpoint is active. Do not
+enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -69,7 +69,10 @@ available in that session. Use the logon SID for connection isolation (not the
 account SID, which can be shared by multiple logon sessions). The ACL grants
 access only to that logon SID and SYSTEM, and the pipe rejects remote clients.
 The broker uses first-instance protection and fails closed if that name is
-already owned by another process.
+already owned by another process. The helper uses an overlapped accept, verifies
+the client's Windows session and permits one client at a time. The Qt broker
+must cancel and drain any outstanding reads and writes before it rearms or
+destroys the pipe. A matching logon or session is not a substitute for pairing.
 Do not open a connection using a pipe path supplied by the game server. On Linux
 the proposed endpoint is `$XDG_RUNTIME_DIR/agrarian/gamepay-v1.sock` with the
 private-directory checks above. For now, an existing socket makes the helper

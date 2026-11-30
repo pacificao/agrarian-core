@@ -172,6 +172,7 @@ BITCOIN_CORE_H = \
   validationinterface.h \
   version.h \
   wallet/gamepaymentprotocol.h \
+  wallet/gamepaymentwinpipe.h \
   wallet/wallet.h \
   wallet/wallet_ismine.h \
   wallet/walletdb.h \
@@ -272,6 +273,7 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/rpcwallet.cpp \
   kernel.cpp \
   wallet/gamepaymentprotocol.cpp \
+  wallet/gamepaymentwinpipe.cpp \
   wallet/wallet.cpp \
   wallet/wallet_ismine.cpp \
   wallet/walletdb.cpp \
