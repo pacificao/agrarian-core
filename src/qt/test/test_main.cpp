@@ -39,6 +39,7 @@ extern void noui_connect();
 #ifdef ENABLE_WALLET
 int runOverviewPageTests();
 int runPoolMiningTests();
+int runGamePaymentBrokerTests();
 #endif
 
 // This is all you need to run all the tests
@@ -71,6 +72,10 @@ int main(int argc, char *argv[])
         fInvalid = true;
     if (runPoolMiningTests() != 0)
         fInvalid = true;
+    if (const int result = runGamePaymentBrokerTests()) {
+        qWarning("Game payment broker smoke test failed at stage %d", result);
+        fInvalid = true;
+    }
 #endif
 
     return fInvalid;

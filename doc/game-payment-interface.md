@@ -6,9 +6,12 @@ development branch includes an internal journal and regtest-only wallet paths
 for exact quotes, signing, sealing, relay and seller address proof. It also
 includes a shared frame decoder, strict request parser, single-use session
 challenge, and in-memory regtest pairing registry with wallet/network scope
-checks and revocation. Native Linux socket and Windows pipe helpers exist but
-are not started by Qt. No payment RPC or desktop endpoint is active. Do not
-enable legacy cookie RPC as a game fallback.
+checks and revocation. On regtest only, launch the development Qt wallet with
+`-gamepayregtest=1` to start the local broker. It routes discovery, temporary
+pairing, authenticated balance and seller proof; buyer operations return
+`UNSUPPORTED_OPERATION`. Quit Core to discard the current in-memory pairings.
+No listener is started by default or on mainnet. Do not enable legacy cookie
+RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -75,14 +78,16 @@ must cancel and drain any outstanding reads and writes before it rearms or
 destroys the pipe. A matching logon or session is not a substitute for pairing.
 Do not open a connection using a pipe path supplied by the game server. On Linux
 the proposed endpoint is `$XDG_RUNTIME_DIR/agrarian/gamepay-v1.sock` with the
-private-directory checks above. For now, an existing socket makes the helper
-fail closed; it will not remove an active or unknown socket during startup.
-Safe recovery of a stale socket after a crash is still a release gate. An
-unavailable or incompatible endpoint is not a reason to try general RPC.
+private-directory checks above. The listener holds a separate owner-only lease
+and may reclaim an owned socket left by a crash only after verifying that no
+listener answers and the file's identity has not changed. It never removes an
+active socket, symlink, or ordinary file. An unavailable or incompatible
+endpoint is not a reason to try general RPC.
 
 Both use a bidirectional byte stream: a four-byte unsigned little-endian length
 followed by that many UTF-8 JSON bytes. Valid payload length is 1–65,536 bytes.
-Reject malformed frames and close the connection. Requests contain exactly
+Reject malformed frames and close the connection. Wait for one complete reply
+before sending the next request; do not pipeline. Requests contain exactly
 `id`, `method`, and `params`; duplicate fields, unknown methods, extra
 parameters, and nonstring parameter values are rejected. A connection starts
 unauthenticated; only `discover`, `pair`, `session_challenge`, and `open_session`
@@ -287,11 +292,10 @@ key without unlocking the wallet. New trades require an available pre-generated
 keypool entry if the wallet is locked. Core itself has no backend challenge
 store and does not consume server nonces.
 
-Not yet implemented: Windows and Linux IPC/discovery, pairing/revocation UI and
-OS-protected persistent pairings,
-wallet-owned approval and passphrase UI, wallet coin selection and change reservation,
-and game-side status and settlement. The isolated wallet tests do not cover
-those integrations; no desktop client can call the wallet adapters yet.
+Not yet implemented: Windows and Linux packaged-game testing, pairing
+revocation UI and OS-protected persistent pairings, buyer approval UI, wallet
+coin selection and change reservation, and game-side status and settlement.
+The opt-in Qt broker is a regtest development endpoint, not a release build.
 The game-payment release requires a packaged Qt wallet and native game client
 on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
 Linux targets and check the approval prompt on Wayland and X11. Run a fresh

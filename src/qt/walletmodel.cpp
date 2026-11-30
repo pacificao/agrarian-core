@@ -7,6 +7,7 @@
 #include "walletmodel.h"
 
 #include "addresstablemodel.h"
+#include "gamepaymentbroker.h"
 #include "guiconstants.h"
 #include "recentrequeststablemodel.h"
 #include "transactiontablemodel.h"
@@ -56,10 +57,15 @@ WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* p
     pollTimer->start(MODEL_UPDATE_DELAY);
 
     subscribeToCoreSignals();
+    if (GetBoolArg("-gamepayregtest", false)) {
+        gamePaymentBroker = std::make_unique<GamePaymentBroker>(*wallet);
+        if (!gamePaymentBroker->Start()) gamePaymentBroker.reset();
+    }
 }
 
 WalletModel::~WalletModel()
 {
+    gamePaymentBroker.reset();
     unsubscribeFromCoreSignals();
 }
 

@@ -199,6 +199,7 @@ BITCOIN_QT_H = \
   qt/utilitydialog.h \
   qt/walletframe.h \
   qt/walletmodel.h \
+  qt/gamepaymentbroker.h \
   qt/walletmodeltransaction.h \
   qt/walletview.h \
   qt/winshutdownmonitor.h \
@@ -335,6 +336,7 @@ BITCOIN_QT_WALLET_CPP = \
   qt/transactionview.cpp \
   qt/walletframe.cpp \
   qt/walletmodel.cpp \
+  qt/gamepaymentbroker.cpp \
   qt/walletmodeltransaction.cpp \
   qt/walletview.cpp \
   qt/zagrcontroldialog.cpp

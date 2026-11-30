@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -257,12 +258,31 @@ DispatchResult PairingRegistry::Authorize(const LocalSession& session, const Req
 #if defined(__linux__)
 namespace {
 constexpr char GAME_SOCKET_NAME[] = "gamepay-v1.sock";
+constexpr char GAME_SOCKET_LEASE[] = "gamepay-v1.lock";
 
 bool IsPrivateDirectory(int fd)
 {
     struct stat info{};
     return fd >= 0 && fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) &&
         info.st_uid == geteuid() && (info.st_mode & 07777) == 0700;
+}
+
+bool RecoverStaleSocket(int directory, const sockaddr_un& address, socklen_t addressSize)
+{
+    struct stat original{};
+    if (fstatat(directory, GAME_SOCKET_NAME, &original, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISSOCK(original.st_mode) || original.st_uid != geteuid() || (original.st_mode & 0777) != 0600)
+        return false;
+    const int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (probe < 0) return false;
+    const auto connected = connect(probe, reinterpret_cast<const sockaddr*>(&address), addressSize);
+    const int error = errno;
+    close(probe);
+    if (connected == 0 || error != ECONNREFUSED) return false; // Never displace a live or uncertain peer.
+    struct stat current{};
+    return fstatat(directory, GAME_SOCKET_NAME, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISSOCK(current.st_mode) && current.st_uid == geteuid() && current.st_dev == original.st_dev &&
+        current.st_ino == original.st_ino && unlinkat(directory, GAME_SOCKET_NAME, 0) == 0;
 }
 } // namespace
 
@@ -299,14 +319,22 @@ bool LinuxLocalListener::Start(const std::string& runtimeDir)
 
     const auto fail = [&]() { Close(); return false; };
     if (!IsPrivateDirectory(directory)) return fail();
+    lease = openat(directory, GAME_SOCKET_LEASE, O_CREAT | O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    struct stat lock{};
+    if (lease < 0 || fstat(lease, &lock) != 0 || !S_ISREG(lock.st_mode) || lock.st_nlink != 1 ||
+        lock.st_uid != geteuid() || (lock.st_mode & 07777) != 0600 || flock(lease, LOCK_EX | LOCK_NB) != 0)
+        return fail();
     listener = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (listener < 0) return fail();
     address.sun_family = AF_UNIX;
     std::memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
-    // An existing entry (including a stale socket) is never removed at bind.
-    // This prevents accidentally taking over another running broker's name.
-    if (bind(listener, reinterpret_cast<sockaddr*>(&address),
-            offsetof(sockaddr_un, sun_path) + socketPath.size() + 1) != 0) return fail();
+    const auto addressSize = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + socketPath.size() + 1);
+    if (bind(listener, reinterpret_cast<sockaddr*>(&address), addressSize) != 0) {
+        // Only the first active broker holds the separate lease. Verify any
+        // leftover pathname is an owned, non-listening socket before recovery.
+        if (errno != EADDRINUSE || !RecoverStaleSocket(directory, address, addressSize) ||
+            bind(listener, reinterpret_cast<sockaddr*>(&address), addressSize) != 0) return fail();
+    }
 
     struct stat info{};
     if (fstatat(directory, GAME_SOCKET_NAME, &info, AT_SYMLINK_NOFOLLOW) != 0 ||
@@ -338,8 +366,10 @@ void LinuxLocalListener::Close()
     }
     if (listener >= 0) close(listener);
     if (directory >= 0) close(directory);
+    if (lease >= 0) close(lease);
     listener = -1;
     directory = -1;
+    lease = -1;
     device = inode = 0;
     path.clear();
 }

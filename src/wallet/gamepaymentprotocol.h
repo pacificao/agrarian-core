@@ -143,6 +143,7 @@ public:
 private:
     int listener{-1};
     int directory{-1};
+    int lease{-1};
     unsigned long long device{0};
     unsigned long long inode{0};
     std::string path;

@@ -16,11 +16,13 @@
 #include "wallet/wallet.h"
 
 #include <map>
+#include <memory>
 #include <vector>
 
 #include <QObject>
 
 class AddressTableModel;
+class GamePaymentBroker;
 class OptionsModel;
 class RecentRequestsTableModel;
 class TransactionTableModel;
@@ -218,6 +220,7 @@ public:
 
 private:
     CWallet* wallet;
+    std::unique_ptr<GamePaymentBroker> gamePaymentBroker;
     bool fHaveWatchOnly;
     bool fHaveMultiSig;
     bool fForceCheckBalanceChanged;

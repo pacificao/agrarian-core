@@ -24,6 +24,7 @@ qt_test_test_agrarian_qt_SOURCES = \
   $(TEST_QT_H)
 if ENABLE_WALLET
 qt_test_test_agrarian_qt_SOURCES += \
+  qt/test/gamepaymentbrokertests.cpp \
   qt/test/overviewpagetests.cpp \
   qt/test/paymentservertests.cpp \
   qt/test/poolminingtests.cpp

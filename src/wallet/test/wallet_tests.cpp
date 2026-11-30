@@ -84,6 +84,24 @@ BOOST_AUTO_TEST_CASE(game_payment_linux_local_listener)
     }
     struct stat removed{};
     BOOST_CHECK(lstat(socketPath.c_str(), &removed) != 0);
+    {
+        Descriptor abandoned{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+        BOOST_REQUIRE(abandoned.value >= 0);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        BOOST_REQUIRE(socketPath.size() < sizeof(address.sun_path));
+        std::memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
+        BOOST_REQUIRE(bind(abandoned.value, reinterpret_cast<sockaddr*>(&address),
+            offsetof(sockaddr_un, sun_path) + socketPath.size() + 1) == 0);
+        BOOST_REQUIRE(chmod(socketPath.c_str(), 0600) == 0);
+    }
+    BOOST_REQUIRE(lstat(socketPath.c_str(), &removed) == 0 && S_ISSOCK(removed.st_mode));
+    {
+        gamepay::LinuxLocalListener restarted;
+        BOOST_REQUIRE(restarted.Start(path));
+        BOOST_CHECK_EQUAL(restarted.Path(), socketPath);
+    }
+    BOOST_CHECK(lstat(socketPath.c_str(), &removed) != 0);
     BOOST_REQUIRE(symlink("missing", socketPath.c_str()) == 0);
     BOOST_CHECK(!invalid.Start(path));
     BOOST_REQUIRE(lstat(socketPath.c_str(), &removed) == 0);
