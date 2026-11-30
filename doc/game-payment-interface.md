@@ -8,26 +8,39 @@ broadcast. Do not enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
-- Discover a running, supported Windows Qt wallet via a versioned local IPC
+- Discover a running, supported Windows or Linux Qt wallet via a versioned local IPC
   endpoint, independent of the install folder. If absent, offer to launch a
   verified installed executable or direct the player to the official release.
   Existing unsupported installations report `UNSUPPORTED_CORE`; never read
   `.cookie` or change the player's `agrarian.conf` during discovery.
-- Use a Windows named pipe with a user/SYSTEM ACL and remote clients rejected.
-  Verify the local peer against the expected signed product identity before
-  exchanging credentials. The player consents in a Core-owned pairing prompt
-  for a selected wallet/network. Give the game a revocable capability restricted
-  to the operations below, not an RPC token. Store it per Windows user using OS
-  protected storage. Revoke locally in Core; close active sessions and require
-  fresh consent to repair. A revoked pairing cannot inspect or cancel payments;
-  it also cannot erase a payment seal. This is not a sandbox against arbitrary
-  malware running as the same Windows user.
+- On Windows, use a named pipe with a user/SYSTEM ACL and remote clients
+  rejected. Verify the local peer against the expected product identity before
+  exchanging credentials. Store the pairing capability using per-user OS
+  protected storage.
+- On Linux, use a pathname Unix-domain socket in a private, user-owned `0700`
+  subdirectory of `$XDG_RUNTIME_DIR`, with the socket restricted to the owner.
+  Reject symlinks, wrong ownership, and invalid runtime directories; do not fall
+  back to an abstract socket, `/tmp`, TCP, or generic wallet RPC. Both endpoints
+  check the peer UID with `SO_PEERCRED` and still require explicit pairing; a
+  UID check does not identify an application. Keep the capability in the user's
+  desktop keyring. Where no keyring is available, allow only an in-memory
+  pairing that the player explicitly renews after exit, never a plaintext file.
+  See the [XDG runtime-directory spec](https://specifications.freedesktop.org/basedir/latest/)
+  and [Linux local socket documentation](https://man7.org/linux/man-pages/man7/unix.7.html).
+- On both platforms the player consents in a Core-owned pairing prompt for a
+  selected wallet/network. Give the game a revocable capability restricted to
+  the operations below, not an RPC token. Revoke locally in Core; close active
+  sessions and require fresh consent to re-pair. A revoked pairing cannot
+  inspect or cancel payments, and revocation cannot erase a payment seal. This
+  is not a sandbox against arbitrary malware running as the same OS user.
 - The game draws the review inline. A game process cannot attest that a human
   actually clicked a game button. A Core-owned approval overlay can appear over
   the game (no browser or Qt main window), showing the same exact terms and
   collecting any required passphrase. Treat the game button as “Continue” and
   the Core overlay as the single final approval. Validate focus and overlay
-  behavior in the game's supported Windows display modes. The game never
+  behavior in the game's supported Windows modes and on Linux (Wayland and
+  X11). If the prompt cannot be presented, stop without signing; never route
+  the passphrase through the game as a fallback. The game never
   collects the passphrase, gets a general unlock, or sends it to Core over IPC.
   If wallet-owned approval UI is disallowed, that is a different security model
   that would explicitly grant a paired game process spending authority.
@@ -116,14 +129,20 @@ expires. A quote ID is not an authorization credential. Do not accept quotes,
 input values, or change ownership from the game. The validator does not verify
 chain spendability or script signatures and does not itself reserve inputs.
 
-Not yet implemented: Windows IPC/discovery, explicit pairing/revocation,
+Not yet implemented: Windows and Linux IPC/discovery, explicit pairing/revocation,
 wallet-owned approval/unlock, wallet coin selection and change reservation,
 and journal-driven relay and reconciliation. The isolated disk journal and
 offline quote tests do not cover those integrations.
-Before release, use the actual Windows Qt wallet with a fresh encrypted regtest
-datadir and a separate regtest node. Run cancel, wrong passphrase, insufficient
-funds, wrong network, stale/altered quote, double-click, revoked credentials and
-wallet relock. Force exit before relay and immediately after relay before the
-first acknowledgment. Restart both the game and Core; recover the same UUID and
-TXID and verify exactly one matching confirmed seller output independently.
-Never run rehearsals against a mainnet wallet, fund, endpoint, or installation.
+The game-payment release requires a packaged Qt wallet and native game client
+on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
+Linux targets and check the approval prompt on Wayland and X11. Run a fresh
+encrypted regtest datadir and a separate regtest node for each platform. Run
+cancel, wrong passphrase, insufficient funds, wrong network, stale/altered
+quote, double-click, revoked credentials and wallet relock. Verify rejection
+of an unpaired client and that launching or updating the wallet does not enable
+generic RPC. On Linux, also verify wrong UID rejection, stale socket handling,
+and behavior without a keyring. On both platforms, force exit before relay and
+immediately after relay before the first acknowledgment. Restart both the game
+and Core; recover the same UUID and TXID and verify exactly one matching
+confirmed seller output independently. Never run rehearsals against a mainnet
+wallet, fund, endpoint, or installation.
