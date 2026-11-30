@@ -99,6 +99,55 @@ BOOST_AUTO_TEST_CASE(game_payment_local_framing_and_session)
     BOOST_CHECK(!reflected.Verify(pairingId, challenge.serverProof, now));
 }
 
+BOOST_AUTO_TEST_CASE(game_payment_pairing_scope_and_revocation)
+{
+    using namespace gamepay;
+    PairingRegistry registry;
+    PairingGrant grant, other;
+    BOOST_CHECK(!registry.IssueAfterConsent({"seller-a", "main"}, grant));
+    BOOST_REQUIRE(registry.IssueAfterConsent({"seller-a", "regtest"}, grant));
+    BOOST_REQUIRE(registry.IssueAfterConsent({"seller-b", "regtest"}, other));
+    BOOST_CHECK_NE(grant.id, other.id);
+
+    const auto now = MonotonicTime{} + std::chrono::seconds(40);
+    const std::string nonce(64, 'd');
+    LocalSession socket, secondSocket;
+    Request request;
+    WalletScope route;
+    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"status","params":{"trade_id":"trade"}})", request));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::PairingRequired);
+    BOOST_CHECK(route.walletId.empty());
+
+    Challenge challenge, secondChallenge;
+    BOOST_REQUIRE(registry.Begin(socket, grant.id, nonce, now, challenge));
+    BOOST_REQUIRE(registry.Begin(secondSocket, grant.id, nonce, now, secondChallenge));
+    std::array<unsigned char, 32> proof{};
+    BOOST_REQUIRE(MakeSessionProof(grant.secret, false, grant.id, nonce, challenge.serverNonce, proof));
+    BOOST_CHECK(!registry.Authenticate(secondSocket, grant.id, HexStr(proof), now));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::PairingRequired);
+    BOOST_REQUIRE(registry.Authenticate(socket, grant.id, HexStr(proof), now));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::Allowed);
+    BOOST_CHECK_EQUAL(route.walletId, "seller-a");
+    BOOST_CHECK_EQUAL(route.network, "regtest");
+
+    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"receive","params":{"trade_id":"trade","wallet_id":"seller-b","network":"regtest","challenge":"a"}})", request));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::WrongWallet);
+    BOOST_CHECK(route.walletId.empty());
+    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"receive","params":{"trade_id":"trade","wallet_id":"seller-a","network":"main","challenge":"a"}})", request));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::WrongNetwork);
+    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"receive","params":{"trade_id":"trade","wallet_id":"seller-a","network":"regtest","challenge":"a"}})", request));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::Allowed);
+
+    LocalSession pending;
+    BOOST_REQUIRE(registry.Begin(pending, grant.id, nonce, now, challenge));
+    BOOST_REQUIRE(MakeSessionProof(grant.secret, false, grant.id, nonce, challenge.serverNonce, proof));
+    BOOST_CHECK(registry.Revoke(grant.id));
+    BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::PairingRevoked);
+    BOOST_CHECK(!registry.Authenticate(pending, grant.id, HexStr(proof), now));
+    LocalSession afterRevoke;
+    BOOST_CHECK(!registry.Begin(afterRevoke, grant.id, nonce, now, challenge));
+}
+
 BOOST_FIXTURE_TEST_CASE(game_payment_journal_disk_reopen, BasicTestingSetup)
 {
     struct DiskWallet {

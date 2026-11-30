@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,6 +76,53 @@ private:
 // Pure calculation for client interoperability and fixed test vectors.
 bool MakeSessionProof(const Secret& secret, bool server, const std::string& pairingId,
     const std::string& clientNonce, const std::string& serverNonce, std::array<unsigned char, 32>& out);
+
+struct WalletScope {
+    std::string walletId;
+    std::string network;
+};
+
+struct PairingGrant {
+    std::string id;
+    Secret secret;
+};
+
+// Bind exactly one to the lifetime of an OS-authenticated local socket.
+class LocalSession
+{
+    friend class PairingRegistry;
+    Handshake handshake;
+    std::string pendingId;
+    std::string authenticatedId;
+};
+
+enum class DispatchResult { Allowed, PairingRequired, PairingRevoked, WrongWallet, WrongNetwork, Invalid };
+
+// Regtest-only, memory-only registry. Run on the broker's single event thread.
+// The OS peer check and the wallet-owned confirmation must have happened before
+// calling IssueAfterConsent. A future persistent store must protect the secrets
+// with per-user OS facilities, never a plaintext file or the generic RPC cookie.
+class PairingRegistry
+{
+public:
+    PairingRegistry() = default;
+    PairingRegistry(const PairingRegistry&) = delete;
+    PairingRegistry& operator=(const PairingRegistry&) = delete;
+    bool IssueAfterConsent(const WalletScope& scope, PairingGrant& out);
+    bool Begin(LocalSession& session, const std::string& id, const std::string& clientNonce,
+        MonotonicTime now, Challenge& out) const;
+    bool Authenticate(LocalSession& session, const std::string& id, const std::string& proof,
+        MonotonicTime now) const;
+    bool Revoke(const std::string& id);
+    DispatchResult Authorize(const LocalSession& session, const Request& request, WalletScope& out) const;
+
+private:
+    struct Record {
+        WalletScope scope;
+        Secret secret;
+    };
+    std::map<std::string, Record> records;
+};
 
 } // namespace gamepay
 #endif

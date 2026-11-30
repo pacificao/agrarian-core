@@ -168,4 +168,76 @@ bool Handshake::Verify(const std::string& id, const std::string& proof, Monotoni
     memory_cleanse(expectedClient.data(), expectedClient.size());
     return ok;
 }
+
+bool PairingRegistry::IssueAfterConsent(const WalletScope& scope, PairingGrant& out)
+{
+    out = PairingGrant{};
+    if (scope.network != "regtest" || !AsciiToken(scope.walletId, 128) || records.size() >= 32)
+        return false;
+    std::array<unsigned char, 16> bytes{};
+    Secret secret(32);
+    if (RAND_bytes(bytes.data(), bytes.size()) != 1 || RAND_bytes(secret.data(), secret.size()) != 1)
+        return false;
+    const auto id = HexStr(bytes);
+    if (!records.emplace(id, Record{scope, secret}).second) return false;
+    out = {id, std::move(secret)};
+    return true;
+}
+
+bool PairingRegistry::Begin(LocalSession& session, const std::string& id, const std::string& clientNonce,
+    MonotonicTime now, Challenge& out) const
+{
+    out = Challenge{};
+    if (!session.pendingId.empty() || !session.authenticatedId.empty()) return false;
+    auto it = records.find(id);
+    if (it == records.end() || !session.handshake.Issue(it->second.secret, id, clientNonce, now, out))
+        return false;
+    session.pendingId = id;
+    return true;
+}
+
+bool PairingRegistry::Authenticate(LocalSession& session, const std::string& id,
+    const std::string& proof, MonotonicTime now) const
+{
+    if (!session.authenticatedId.empty()) return false;
+    const bool matches = !session.pendingId.empty() && session.pendingId == id;
+    session.pendingId.clear();
+    const bool valid = session.handshake.Verify(id, proof, now);
+    if (!matches || !valid || records.count(id) == 0) return false;
+    session.authenticatedId = id;
+    return true;
+}
+
+bool PairingRegistry::Revoke(const std::string& id)
+{
+    return records.erase(id) != 0;
+}
+
+DispatchResult PairingRegistry::Authorize(const LocalSession& session, const Request& request, WalletScope& out) const
+{
+    out = WalletScope{};
+    const bool explicitScope = request.method == "prepare" || request.method == "receive";
+    if (!explicitScope && request.method != "approve" && request.method != "status" && request.method != "cancel")
+        return DispatchResult::Invalid;
+    if (session.authenticatedId.empty()) return DispatchResult::PairingRequired;
+    const auto it = records.find(session.authenticatedId);
+    if (it == records.end()) return DispatchResult::PairingRevoked;
+    const auto& scope = it->second.scope;
+    // `approve`, `cancel`, and `status` carry no client-selected wallet or
+    // network. Always use the wallet bound to this connection.
+    if (explicitScope) {
+        const auto param = [&](const std::string& key) {
+            return std::find_if(request.params.begin(), request.params.end(), [&](const auto& item) {
+                return item.first == key;
+            });
+        };
+        const auto wallet = param("wallet_id");
+        const auto network = param("network");
+        if (wallet == request.params.end() || network == request.params.end()) return DispatchResult::Invalid;
+        if (wallet->second != scope.walletId) return DispatchResult::WrongWallet;
+        if (network->second != scope.network) return DispatchResult::WrongNetwork;
+    }
+    out = scope;
+    return DispatchResult::Allowed;
+}
 } // namespace gamepay

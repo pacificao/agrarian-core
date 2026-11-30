@@ -4,9 +4,10 @@ This is the mock contract, not an advertised Core capability. Core 2.1.9 and
 2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
 development branch includes an internal journal and regtest-only wallet paths
 for exact quotes, signing, sealing, relay and seller address proof. It also
-includes a shared frame decoder, strict request parser and single-use session
-challenge code. It registers no RPC and opens no IPC listener. Do not enable
-legacy cookie RPC as a game fallback.
+includes a shared frame decoder, strict request parser, single-use session
+challenge, and in-memory regtest pairing registry with wallet/network scope
+checks and revocation. It registers no RPC and opens no IPC listener. Do not
+enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -50,6 +51,8 @@ legacy cookie RPC as a game fallback.
   logs, analytics, or network requests. Check the unlock and sign while holding
   the appropriate wallet lock; restore the previous locked, staking-only, or
   unlocked state on all exits. Never extend another operation's unlock lease.
+  The existing Qt `WalletModel::UnlockContext` destructor does not relock the
+  wallet; do not use its `relock` argument as the game payment security boundary.
 
 ## Mock messages
 
@@ -251,7 +254,8 @@ and pins its address to the trade before returning a proof. It requires a
 wallet already unlocked for full signing. Core itself has no backend challenge
 store and does not consume server nonces.
 
-Not yet implemented: Windows and Linux IPC/discovery, explicit pairing/revocation,
+Not yet implemented: Windows and Linux IPC/discovery, pairing/revocation UI and
+OS-protected persistent pairings,
 wallet-owned approval/unlock, wallet coin selection and change reservation,
 and game-side status and settlement. The isolated wallet tests do not cover
 those integrations; no desktop client can call the wallet adapters yet.
