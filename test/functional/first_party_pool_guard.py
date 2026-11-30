@@ -14,6 +14,20 @@ from pathlib import Path
 FIXTURE = "G" + "R" * 33
 
 
+def remove_sensor_fixture(sensor):
+    # Windows does not allow removal during the worker's short QFile read.
+    # Retry only a sharing violation, never permission or other test failures.
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            sensor.unlink()
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 @contextmanager
 def listener():
     with socket.socket() as sock:
@@ -114,7 +128,7 @@ def test_windows_thermal_proxy_policy(binary):
             sensor.write_text("50000\n")
             share = read(stream)
             assert share["params"][1] == "proxy-safe"
-            sensor.unlink()
+            remove_sensor_fixture(sensor)
             time.sleep(1.2)
             send(conn, {"id": share["id"], "result": True, "error": None})
             send_work(conn, "proxy-lost")
@@ -143,7 +157,7 @@ def test_windows_proxy_load_override(binary):
             send(conn, {"id": share["id"], "result": True, "error": None})
             send_work(conn, "overheat")
             expect_quiet(conn, 1.3)
-            sensor.unlink()
+            remove_sensor_fixture(sensor)
             time.sleep(1.2)
             send_work(conn, "sensor-lost")
             expect_quiet(conn, 1.3)
@@ -165,7 +179,7 @@ def test_thermal_guard_disabled(binary):
             send_work(conn, "over-cutoff")
             share = read(stream)
             assert share["method"] == "mining.submit" and share["params"][1] == "over-cutoff"
-            sensor.unlink()
+            remove_sensor_fixture(sensor)
             time.sleep(1.2)
             send_work(conn, "sensor-missing")
             # Replace the job before acknowledging the outstanding share.
