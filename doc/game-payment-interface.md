@@ -48,11 +48,11 @@ enable legacy cookie RPC as a game fallback.
   If wallet-owned approval UI is disallowed, that is a different security model
   that would explicitly grant a paired game process spending authority.
 - Use transient protected memory, no passphrase in arguments, stdout, IPC,
-  logs, analytics, or network requests. Check the unlock and sign while holding
-  the appropriate wallet lock; restore the previous locked, staking-only, or
-  unlocked state on all exits. Never extend another operation's unlock lease.
-  The existing Qt `WalletModel::UnlockContext` destructor does not relock the
-  wallet; do not use its `relock` argument as the game payment security boundary.
+  logs, analytics, or network requests. Under the wallet lock, decrypt only
+  the keys needed for the approved signing operation and destroy those copies
+  immediately afterward. The global locked, staking-only, or unlocked state
+  does not change. Never extend another operation's unlock lease or reuse the
+  legacy Qt `WalletModel::UnlockContext` for game payments.
 
 ## Mock messages
 
@@ -242,21 +242,24 @@ expires. A quote ID is not an authorization credential. Do not accept quotes,
 input values, or change ownership from the game. The validator does not verify
 chain spendability or script signatures and does not itself reserve inputs.
 The wallet adapter rechecks active-chain UTXOs, mempool spends, wallet-owned
-change, and the exact quote before signing with an already-unlocked regtest
-wallet. It checks current fee policy against the signed size before recording
-the seal. It still requires the caller to select inputs and reserve change, and
-does not provide the approval prompt or scoped unlocking. The separate relay
+change, and the exact quote before signing on regtest. If the wallet is
+encrypted, it derives a signing key only for the explicitly approved ordinary
+single-key input scripts. It checks current fee policy against the signed size
+before recording the seal. It still requires the caller to select inputs and
+reserve change, and does not provide the approval prompt. The separate relay
 path reads only the previously sealed exact bytes and returns the original
 TXID, whether the result is local broadcast, confirmation or unknown.
 
 The seller adapter atomically removes a reserved key from the wallet keypool
-and pins its address to the trade before returning a proof. It requires a
-wallet already unlocked for full signing. Core itself has no backend challenge
+and pins its address to the trade before returning a proof. On an encrypted
+wallet it validates the Core-owned passphrase and signs with just the assigned
+key without unlocking the wallet. New trades require an available pre-generated
+keypool entry if the wallet is locked. Core itself has no backend challenge
 store and does not consume server nonces.
 
 Not yet implemented: Windows and Linux IPC/discovery, pairing/revocation UI and
 OS-protected persistent pairings,
-wallet-owned approval/unlock, wallet coin selection and change reservation,
+wallet-owned approval and passphrase UI, wallet coin selection and change reservation,
 and game-side status and settlement. The isolated wallet tests do not cover
 those integrations; no desktop client can call the wallet adapters yet.
 The game-payment release requires a packaged Qt wallet and native game client

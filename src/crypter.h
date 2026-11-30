@@ -141,6 +141,9 @@ protected:
 
     bool Unlock(const CKeyingMaterial& vMasterKeyIn);
 
+    // Decrypt a single explicitly selected key without changing unlock state.
+    bool GetKeyWithMasterKey(const CKeyID& address, const CKeyingMaterial& master, CKey& keyOut) const;
+
 public:
     CCryptoKeyStore() : fUseCrypto(false), fDecryptionThoroughlyChecked(false)
     {

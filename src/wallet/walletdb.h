@@ -72,7 +72,7 @@ struct GamePaymentSeal {
     }
 };
 
-enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError };
+enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError, WalletLocked, AuthFailed };
 class CWallet;
 class CWalletTx;
 class CDeterministicMint;

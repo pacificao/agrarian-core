@@ -75,7 +75,7 @@ class CScript;
 class CWalletTx;
 
 enum class GamePaymentRelayResult { Unavailable, Invalid, StorageError, BroadcastUnknown, Broadcast, Confirmed };
-enum class GameReceiveResult { Ready, Unavailable, Invalid, WalletLocked, StorageError };
+enum class GameReceiveResult { Ready, Unavailable, Invalid, WalletLocked, AuthFailed, StorageError };
 
 struct GameReceiveProof {
     std::string address;
@@ -518,14 +518,21 @@ public:
         const CScript& change, const CTransaction& unsignedTx, int64_t expiresAt, GamePaymentQuote& out);
     GamePaymentJournalResult SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
         const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
-        const CTransaction& unsignedTx, GamePaymentSeal& out);
+        const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase = nullptr);
     // Does not sign or accept transaction bytes from the caller. Only the
     // previously sealed transaction for this exact approval may be submitted.
     GamePaymentRelayResult RelaySealedRegtestGamePayment(const std::string& tradeId,
         const uint256& intentHash, const uint256& approvedQuoteId, uint256& txid);
     // Caller must have obtained wallet-owned consent for this exact challenge.
     GameReceiveResult GetRegtestGameReceiveProof(const std::string& tradeId,
-        const std::string& challenge, GameReceiveProof& out);
+        const std::string& challenge, GameReceiveProof& out, const SecureString* passphrase = nullptr);
+
+private:
+    // The passphrase is obtained by Core-owned UI only. No long-lived unlock.
+    bool CopyGameSigningKeys(const std::set<CKeyID>& ids, const SecureString& passphrase,
+        CBasicKeyStore& signingKeys) const;
+
+public:
     bool AddAccountingEntry(const CAccountingEntry&, CWalletDB & pwalletdb);
     int GenerateObfuscationOutputs(int nTotalValue, std::vector<CTxOut>& vout);
     bool CreateCoinStake(const CKeyStore& keystore, unsigned int nBits, int64_t nSearchInterval, CMutableTransaction& txNew, unsigned int& nTxNewTime);

@@ -2648,9 +2648,37 @@ bool CWallet::PrepareRegtestGamePayment(const std::string& tradeId, const CScrip
             maxTxFee, GetTime(), expiresAt, out);
 }
 
+bool CWallet::CopyGameSigningKeys(const std::set<CKeyID>& ids, const SecureString& passphrase,
+    CBasicKeyStore& signingKeys) const
+{
+    AssertLockHeld(cs_wallet);
+    if (ids.empty() || passphrase.empty() || !IsCrypted()) return false;
+    for (const auto& entry : mapMasterKeys) {
+        const auto& encrypted = entry.second;
+        CCrypter crypter;
+        CKeyingMaterial master;
+        if (!crypter.SetKeyFromPassphrase(passphrase, encrypted.vchSalt,
+                encrypted.nDeriveIterations, encrypted.nDerivationMethod) ||
+            !crypter.Decrypt(encrypted.vchCryptedKey, master)) continue;
+
+        std::vector<CKey> selected;
+        for (const auto& id : ids) {
+            CKey key;
+            if (!GetKeyWithMasterKey(id, master, key)) break;
+            selected.push_back(key);
+        }
+        if (selected.size() != ids.size()) continue;
+        for (const CKey& key : selected) {
+            if (!signingKeys.AddKey(key)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
     const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
-    const CTransaction& unsignedTx, GamePaymentSeal& out)
+    const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase)
 {
     using Result = GamePaymentJournalResult;
     LOCK2(cs_main, cs_wallet);
@@ -2667,8 +2695,9 @@ GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymen
     }
     if (prior != Result::Missing) return prior;
     const int64_t now = GetTime();
-    if (now < quote.issuedAt || now >= quote.expiresAt || IsLocked() || fWalletUnlockAnonymizeOnly)
-        return Result::Invalid;
+    if (now < quote.issuedAt || now >= quote.expiresAt) return Result::Invalid;
+    const bool encrypted = IsCrypted();
+    if ((encrypted && !passphrase) || (!encrypted && fWalletUnlockAnonymizeOnly)) return Result::WalletLocked;
 
     std::vector<CAmount> funding;
     GamePaymentQuote expected;
@@ -2680,9 +2709,23 @@ GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymen
         return Result::Invalid;
 
     CMutableTransaction candidate(unsignedTx);
+    CBasicKeyStore scopedKeys;
+    if (encrypted) {
+        std::set<CKeyID> inputs;
+        for (const auto& input : candidate.vin) {
+            const auto& prev = input.prevout;
+            CTxDestination dest;
+            if (!ExtractDestination(GetWalletTx(prev.hash)->vout[prev.n].scriptPubKey, dest)) return Result::Invalid;
+            const auto* id = boost::get<CKeyID>(&dest);
+            if (!id) return Result::Invalid;
+            inputs.insert(*id);
+        }
+        if (!CopyGameSigningKeys(inputs, *passphrase, scopedKeys)) return Result::AuthFailed;
+    }
+    const CKeyStore& signer = encrypted ? static_cast<const CKeyStore&>(scopedKeys) : *this;
     for (size_t i = 0; i < candidate.vin.size(); ++i) {
         const auto& prev = candidate.vin[i].prevout;
-        if (!SignSignature(*this, *GetWalletTx(prev.hash), candidate, i)) return Result::Invalid;
+        if (!SignSignature(signer, *GetWalletTx(prev.hash), candidate, i)) return Result::Invalid;
     }
     const CTransaction signedTx(candidate);
     const auto size = ::GetSerializeSize(signedTx, SER_NETWORK, PROTOCOL_VERSION);
@@ -2748,7 +2791,7 @@ GamePaymentRelayResult CWallet::RelaySealedRegtestGamePayment(const std::string&
 }
 
 GameReceiveResult CWallet::GetRegtestGameReceiveProof(const std::string& tradeId,
-    const std::string& challenge, GameReceiveProof& out)
+    const std::string& challenge, GameReceiveProof& out, const SecureString* passphrase)
 {
     using Result = GameReceiveResult;
     using Journal = GamePaymentJournalResult;
@@ -2765,20 +2808,29 @@ GameReceiveResult CWallet::GetRegtestGameReceiveProof(const std::string& tradeId
         const auto prior = db.ReadRegtestGameReceiveKey(Params(), tradeId, keyId);
         if (prior == Journal::Invalid) return Result::Invalid;
         if (prior != Journal::Missing && prior != Journal::Existing) return Result::StorageError;
-        if (IsLocked() || fWalletUnlockAnonymizeOnly) return Result::WalletLocked;
+        const bool encrypted = IsCrypted();
+        if ((encrypted && !passphrase) || (!encrypted && fWalletUnlockAnonymizeOnly)) return Result::WalletLocked;
+        int64_t index = -1;
         if (prior == Journal::Missing) {
             CKeyPool entry;
-            int64_t index = -1;
             ReserveKeyFromKeyPool(index, entry);
             if (index < 0 || !entry.vchPubKey.IsValid()) return Result::Unavailable;
             keyId = entry.vchPubKey.GetID();
-            // Do not return the reserved key to the pool on an uncertain write.
-            if (db.StoreRegtestGameReceiveKey(Params(), tradeId, index, keyId) != Journal::Stored)
-                return Result::StorageError;
         }
 
         CKey privateKey;
-        if (!GetKey(keyId, privateKey) || privateKey.GetPubKey().GetID() != keyId)
+        if (encrypted) {
+            CBasicKeyStore scopedKeys;
+            if (!CopyGameSigningKeys({keyId}, *passphrase, scopedKeys) || !scopedKeys.GetKey(keyId, privateKey)) {
+                if (index >= 0) ReturnKey(index); // No journal write attempted.
+                return Result::AuthFailed;
+            }
+        } else if (!GetKey(keyId, privateKey) || privateKey.GetPubKey().GetID() != keyId) {
+            if (index >= 0) ReturnKey(index);
+            return Result::StorageError;
+        }
+        // Do not return the reserved key to the pool on an uncertain write.
+        if (index >= 0 && db.StoreRegtestGameReceiveKey(Params(), tradeId, index, keyId) != Journal::Stored)
             return Result::StorageError;
         CBitcoinAddress address;
         if (!address.Set(keyId)) return Result::StorageError;

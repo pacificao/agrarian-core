@@ -284,6 +284,30 @@ BOOST_FIXTURE_TEST_CASE(game_payment_quote_binds_exact_terms, TestingSetup)
     BOOST_CHECK(seal.signedBytes.empty());
 }
 
+static void WriteGameEncryptedFixture(CWalletDB& storage, const SecureString& passphrase,
+    const std::vector<CKey>& owned, const std::vector<CKey>& pool)
+{
+    CMasterKey record;
+    record.vchSalt.assign(WALLET_CRYPTO_SALT_SIZE, 17);
+    CKeyingMaterial master(WALLET_CRYPTO_KEY_SIZE, 23);
+    CCrypter crypter;
+    BOOST_REQUIRE(crypter.SetKeyFromPassphrase(passphrase, record.vchSalt, record.nDeriveIterations, record.nDerivationMethod));
+    BOOST_REQUIRE(crypter.Encrypt(master, record.vchCryptedKey));
+    BOOST_REQUIRE(storage.WriteMasterKey(1, record));
+    const auto writeKey = [&](const CKey& key) {
+        const auto pub = key.GetPubKey();
+        const CKeyingMaterial raw(key.begin(), key.end());
+        std::vector<unsigned char> ciphertext;
+        BOOST_REQUIRE(EncryptSecret(master, raw, pub.GetHash(), ciphertext));
+        BOOST_REQUIRE(storage.WriteCryptedKey(pub, ciphertext, CKeyMetadata(GetTime())));
+    };
+    for (const auto& key : owned) writeKey(key);
+    for (size_t i = 0; i < pool.size(); ++i) {
+        writeKey(pool[i]);
+        BOOST_REQUIRE(storage.WritePool(i + 1, CKeyPool(pool[i].GetPubKey())));
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, TestingSetup)
 {
     struct RegtestOnly {
@@ -301,8 +325,11 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     buyer.MakeNewKey(true);
     seller.MakeNewKey(true);
     changeKey.MakeNewKey(true);
-    BOOST_REQUIRE(spending.AddKey(buyer));
-    BOOST_REQUIRE(spending.AddKey(changeKey));
+    const SecureString passphrase("regtest buyer fixture only"), wrong("wrong fixture password");
+    WriteGameEncryptedFixture(storage, passphrase, {buyer, changeKey}, {});
+    bool firstRun = false;
+    BOOST_REQUIRE(spending.LoadWallet(firstRun) == DB_LOAD_OK);
+    BOOST_REQUIRE(spending.IsLocked());
     const auto buyerScript = GetScriptForDestination(buyer.GetPubKey().GetID());
     const auto sellerScript = GetScriptForDestination(seller.GetPubKey().GetID());
     const auto change = GetScriptForDestination(changeKey.GetPubKey().GetID());
@@ -334,15 +361,19 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     GamePaymentSeal seal;
     auto outpoint = proposed.vin.front().prevout;
     spending.LockCoin(outpoint);
-    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Invalid);
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal, &passphrase) == Result::Invalid);
     spending.UnlockCoin(outpoint);
-    spending.fWalletUnlockAnonymizeOnly = true;
-    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Invalid);
-    spending.fWalletUnlockAnonymizeOnly = false;
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::WalletLocked);
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal, &wrong) == Result::AuthFailed);
+    BOOST_CHECK(spending.IsLocked());
+    BOOST_CHECK(seal.txid.IsNull());
 
     proposed.vout.front().nValue -= 1;
-    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, CTransaction(proposed), seal) == Result::Invalid);
-    BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Stored);
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, CTransaction(proposed), seal, &passphrase) == Result::Invalid);
+    BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal, &passphrase) == Result::Stored);
+    CKey stillLocked;
+    BOOST_CHECK(spending.IsLocked());
+    BOOST_CHECK(!spending.GetKey(buyer.GetPubKey().GetID(), stillLocked));
     const auto txid = seal.txid;
     BOOST_CHECK(!mempool.exists(txid)); // The wallet adapter never broadcasts.
     using RelayResult = GamePaymentRelayResult;
@@ -386,27 +417,37 @@ BOOST_FIXTURE_TEST_CASE(game_payment_seller_proof_and_address_reopen, TestingSet
     const std::string trade = "112d3965-1b44-4d7b-b49c-ae3dae10bd8c";
     const std::string otherTrade = "212d3965-1b44-4d7b-b49c-ae3dae10bd8c";
     const std::string firstChallenge(64, '1'), nextChallenge(64, '2');
+    const SecureString passphrase("regtest seller fixture only"), wrong("wrong fixture password");
     GameReceiveProof first;
     {
         CWalletDB db(file, "cr+");
         CWallet wallet(file);
+        CKey addressA, addressB;
+        addressA.MakeNewKey(true);
+        addressB.MakeNewKey(true);
+        WriteGameEncryptedFixture(db, passphrase, {}, {addressA, addressB});
+        bool firstRun = false;
+        BOOST_REQUIRE(wallet.LoadWallet(firstRun) == DB_LOAD_OK);
         GameReceiveProof rejected;
         BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, std::string(64, 'A'), rejected) == Result::Invalid);
         BOOST_CHECK(wallet.GetRegtestGameReceiveProof("not a trade", firstChallenge, rejected) == Result::Invalid);
         BOOST_CHECK(rejected.address.empty());
-        wallet.fWalletUnlockAnonymizeOnly = true;
         BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, rejected) == Result::WalletLocked);
-        wallet.fWalletUnlockAnonymizeOnly = false;
-        BOOST_REQUIRE(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, first) == Result::Ready);
+        BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, rejected, &wrong) == Result::AuthFailed);
+        CKeyID pinned;
+        BOOST_CHECK(db.ReadRegtestGameReceiveKey(Params(), trade, pinned) == GamePaymentJournalResult::Missing);
+        BOOST_REQUIRE(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, first, &passphrase) == Result::Ready);
+        BOOST_CHECK(wallet.IsLocked());
     }
     CWallet reopened(file);
     bool firstRun = false;
     BOOST_REQUIRE(reopened.LoadWallet(firstRun) == DB_LOAD_OK);
     GameReceiveProof second, other;
-    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(trade, nextChallenge, second) == Result::Ready);
+    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(trade, nextChallenge, second, &passphrase) == Result::Ready);
     BOOST_CHECK_EQUAL(first.address, second.address);
     BOOST_CHECK_NE(first.compactSignature, second.compactSignature);
-    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(otherTrade, firstChallenge, other) == Result::Ready);
+    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(otherTrade, firstChallenge, other, &passphrase) == Result::Ready);
+    BOOST_CHECK(reopened.IsLocked());
     BOOST_CHECK_NE(first.address, other.address);
 
     const auto verifies = [&](const GameReceiveProof& proof, const std::string& uuid, const std::string& nonce) {

@@ -349,6 +349,22 @@ bool CCryptoKeyStore::GetPubKey(const CKeyID& address, CPubKey& vchPubKeyOut) co
     return false;
 }
 
+bool CCryptoKeyStore::GetKeyWithMasterKey(const CKeyID& address, const CKeyingMaterial& master, CKey& keyOut) const
+{
+    LOCK(cs_KeyStore);
+    const auto item = mapCryptedKeys.find(address);
+    if (!IsCrypted() || master.size() != WALLET_CRYPTO_KEY_SIZE || item == mapCryptedKeys.end()) return false;
+    const auto& pub = item->second.first;
+    CKeyingMaterial decrypted;
+    if (!DecryptSecret(master, item->second.second, pub.GetHash(), decrypted) || decrypted.size() != 32)
+        return false;
+    CKey candidate;
+    candidate.Set(decrypted.begin(), decrypted.end(), pub.IsCompressed());
+    if (!candidate.IsValid() || candidate.GetPubKey() != pub) return false;
+    keyOut = candidate;
+    return true;
+}
+
 bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
 {
     {
