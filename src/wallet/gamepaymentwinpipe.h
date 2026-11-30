@@ -27,6 +27,8 @@ public:
     bool Start();
     WinPipeState Poll();
     bool Rearm();
+    // The caller supplies an outstanding OVERLAPPED operation on this pipe.
+    void CancelAndDrain(void* overlapped) const;
     void* ConnectEvent() const;
     void* ConnectedHandle() const;
 

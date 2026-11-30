@@ -176,6 +176,18 @@ bool WindowsLocalPipe::Rearm()
     return true;
 }
 
+void WindowsLocalPipe::CancelAndDrain(void* overlapped) const
+{
+    const auto handle = ConnectedHandle();
+    if (!handle || !overlapped) return;
+    auto* operation = static_cast<OVERLAPPED*>(overlapped);
+    CancelIoEx(handle, operation);
+    // Even when cancellation races a completion, wait for the OS to stop
+    // referencing the caller's OVERLAPPED and its buffer.
+    DWORD ignored = 0;
+    GetOverlappedResult(handle, operation, &ignored, TRUE);
+}
+
 void* WindowsLocalPipe::ConnectEvent() const
 {
     return impl ? impl->event.value : nullptr;

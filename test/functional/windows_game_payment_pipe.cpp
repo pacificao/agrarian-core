@@ -47,10 +47,23 @@ bool ExerciseConnection(gamepay::WindowsLocalPipe& listener, const std::wstring&
     char area[sizeof(request)]{};
     static_assert(sizeof(request) == sizeof(reply));
     constexpr DWORD bytes = static_cast<DWORD>(sizeof(request));
-    return Transfer(client.value, true, request, bytes) &&
+    if (!(Transfer(client.value, true, request, bytes) &&
         Transfer(listener.ConnectedHandle(), false, area, bytes) && std::strcmp(area, request) == 0 &&
         Transfer(listener.ConnectedHandle(), true, reply, bytes) &&
-        Transfer(client.value, false, area, bytes) && std::strcmp(area, reply) == 0;
+        Transfer(client.value, false, area, bytes) && std::strcmp(area, reply) == 0)) return false;
+
+    Handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    if (!event.value) return false;
+    OVERLAPPED pending{};
+    pending.hEvent = event.value;
+    DWORD ignored = 0;
+    if (ReadFile(listener.ConnectedHandle(), area, bytes, &ignored, &pending) ||
+        GetLastError() != ERROR_IO_PENDING) return false;
+    listener.CancelAndDrain(&pending);
+    if (GetOverlappedResult(listener.ConnectedHandle(), &pending, &ignored, FALSE) ||
+        GetLastError() != ERROR_OPERATION_ABORTED) return false;
+    return Transfer(client.value, true, request, bytes) &&
+        Transfer(listener.ConnectedHandle(), false, area, bytes) && std::strcmp(area, request) == 0;
 }
 } // namespace
 
@@ -80,6 +93,6 @@ int main()
         std::cerr << "Pipe name or connection did not recover after shutdown\n";
         return 4;
     }
-    std::cout << "Windows local pipe: first instance, bidirectional I/O, reconnect and restart passed\n";
+    std::cout << "Windows local pipe: first instance, bidirectional I/O, read cancellation, reconnect and restart passed\n";
     return 0;
 }

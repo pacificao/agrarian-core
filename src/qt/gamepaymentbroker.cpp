@@ -22,9 +22,6 @@
 #include <chrono>
 
 #if defined(_WIN32)
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
-#endif
 #include <windows.h>
 #elif defined(__linux__)
 #include <cerrno>
@@ -174,9 +171,7 @@ struct GamePaymentBroker::State {
         if (handle) {
             auto drain = [&](OVERLAPPED& operation, bool& pending) {
                 if (!pending) return;
-                CancelIoEx(handle, &operation);
-                DWORD ignored = 0;
-                GetOverlappedResult(handle, &operation, &ignored, TRUE);
+                listener.CancelAndDrain(&operation);
                 pending = false;
             };
             drain(reader, readPending);
