@@ -3,9 +3,10 @@
 This is the mock contract, not an advertised Core capability. Core 2.1.9 and
 2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
 development branch includes an internal journal and regtest-only wallet paths
-for exact quotes, signing, sealing, relay and seller address proof. It registers
-no RPC and opens no IPC listener. Do not enable legacy cookie RPC as a game
-fallback.
+for exact quotes, signing, sealing, relay and seller address proof. It also
+includes a shared frame decoder, strict request parser and single-use session
+challenge code. It registers no RPC and opens no IPC listener. Do not enable
+legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -68,7 +69,9 @@ a reason to try general RPC.
 
 Both use a bidirectional byte stream: a four-byte unsigned little-endian length
 followed by that many UTF-8 JSON bytes. Valid payload length is 1–65,536 bytes.
-Reject malformed frames and close the connection. A connection starts
+Reject malformed frames and close the connection. Requests contain exactly
+`id`, `method`, and `params`; duplicate fields, unknown methods, extra
+parameters, and nonstring parameter values are rejected. A connection starts
 unauthenticated; only `discover`, `pair`, `session_challenge`, and `open_session`
 are accepted there.
 `pair` requires Core UI consent and returns the pairing ID and a random secret

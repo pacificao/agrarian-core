@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/wallet.h"
+#include "wallet/gamepaymentprotocol.h"
 #include "chainparams.h"
 #include "hash.h"
 #include "protocol.h"
@@ -19,6 +20,84 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/filesystem.hpp>
 #include "test_agrarian.h"
+
+BOOST_AUTO_TEST_CASE(game_payment_local_framing_and_session)
+{
+    using namespace gamepay;
+    const std::string payload = R"({"id":"discover1","method":"discover","params":{}})";
+    std::vector<unsigned char> frame;
+    BOOST_REQUIRE(EncodeFrame(payload, frame));
+    FrameDecoder decoder;
+    size_t consumed = 0;
+    std::string received;
+    for (size_t i = 0; i + 1 < frame.size(); ++i) {
+        BOOST_CHECK(decoder.Consume(frame.data() + i, 1, consumed, received) == FrameResult::NeedMore);
+        BOOST_CHECK_EQUAL(consumed, 1U);
+    }
+    BOOST_CHECK(decoder.Consume(frame.data() + frame.size() - 1, 1, consumed, received) == FrameResult::Complete);
+    BOOST_CHECK_EQUAL(received, payload);
+    const auto oneFrame = frame;
+    frame.insert(frame.end(), oneFrame.begin(), oneFrame.end());
+    BOOST_CHECK(decoder.Consume(frame.data(), frame.size(), consumed, received) == FrameResult::Complete);
+    BOOST_CHECK_EQUAL(consumed, oneFrame.size());
+    BOOST_CHECK(decoder.Consume(frame.data() + consumed, frame.size() - consumed, consumed, received) == FrameResult::Complete);
+    BOOST_CHECK_EQUAL(received, payload);
+    const unsigned char oversized[] = {1, 0, 1, 0}; // 65,537 in little-endian
+    BOOST_CHECK(decoder.Consume(oversized, sizeof(oversized), consumed, received) == FrameResult::Invalid);
+    BOOST_CHECK(decoder.Consume(oneFrame.data(), oneFrame.size(), consumed, received) == FrameResult::Invalid);
+    FrameDecoder zero;
+    const unsigned char empty[] = {0, 0, 0, 0};
+    BOOST_CHECK(zero.Consume(empty, sizeof(empty), consumed, received) == FrameResult::Invalid);
+    BOOST_CHECK(!EncodeFrame(std::string(MAX_FRAME + 1, 'x'), frame));
+
+    Request request;
+    BOOST_REQUIRE(ParseRequest(payload, request));
+    BOOST_CHECK_EQUAL(request.method, "discover");
+    BOOST_CHECK(IsUnauthenticatedMethod(request.method));
+    BOOST_REQUIRE(ParseRequest(R"({"id":"p1","method":"receive","params":{"trade_id":"trade","wallet_id":"w","network":"regtest","challenge":"a"}})", request));
+    BOOST_CHECK(!IsUnauthenticatedMethod(request.method));
+    BOOST_CHECK(!ParseRequest(R"({"id":"x","method":"dumpprivkey","params":{"wallet_id":"w"}})", request));
+    BOOST_CHECK(!ParseRequest(R"({"id":"x","method":"discover","method":"approve","params":{}})", request));
+    BOOST_CHECK(!ParseRequest(R"({"id":"x","method":"approve","params":{"trade_id":"t","trade_id":"overridden"}})", request));
+    BOOST_CHECK(!ParseRequest(R"({"id":"x","method":"approve","params":{"trade_id":"t","quote_id":"q","passphrase":"unused"}})", request));
+    BOOST_CHECK(!ParseRequest(R"({"id":"x","method":"prepare","params":{"trade_id":"t","wallet_id":"w","network":"regtest","seller_address":"x","amount_atoms":1.3}})", request));
+    BOOST_CHECK(!ParseRequest(payload + std::string(1, '\0') + "tail", request));
+    BOOST_CHECK(!ParseRequest(payload + "{}", request));
+
+    const Secret secret(32, 0x44);
+    const Secret wrongSecret(32, 0x45);
+    const std::string pairingId(32, '1'), clientNonce(64, '2'), serverNonce(64, '3');
+    std::array<unsigned char, 32> proof{};
+    BOOST_REQUIRE(MakeSessionProof(secret, true, pairingId, clientNonce, serverNonce, proof));
+    BOOST_CHECK_EQUAL(HexStr(proof), "e870f5210a02ee6cd828564d12deffe93de77eb6c69405fdaa952df7674147c8");
+    BOOST_REQUIRE(MakeSessionProof(secret, false, pairingId, clientNonce, serverNonce, proof));
+    BOOST_CHECK_EQUAL(HexStr(proof), "8a7c61e842b2787c54f4f3305d31389bc23fb80ccaee875bd58ea859570aa02a");
+    BOOST_CHECK(!MakeSessionProof(secret, true, pairingId, clientNonce, clientNonce, proof));
+
+    const auto now = MonotonicTime{} + std::chrono::seconds(40);
+    Challenge challenge;
+    Handshake session;
+    BOOST_REQUIRE(session.Issue(secret, pairingId, clientNonce, now, challenge));
+    BOOST_REQUIRE(MakeSessionProof(secret, true, pairingId, clientNonce, challenge.serverNonce, proof));
+    BOOST_CHECK_EQUAL(HexStr(proof), challenge.serverProof);
+    BOOST_REQUIRE(MakeSessionProof(secret, false, pairingId, clientNonce, challenge.serverNonce, proof));
+    BOOST_CHECK(session.Verify(pairingId, HexStr(proof), now));
+    BOOST_CHECK(!session.Verify(pairingId, HexStr(proof), now));
+    BOOST_CHECK(!session.Issue(secret, pairingId, clientNonce, now, challenge));
+    Handshake expired;
+    BOOST_REQUIRE(expired.Issue(secret, pairingId, clientNonce, now, challenge));
+    BOOST_REQUIRE(MakeSessionProof(secret, false, pairingId, clientNonce, challenge.serverNonce, proof));
+    BOOST_CHECK(!expired.Verify(pairingId, HexStr(proof), now + std::chrono::seconds(30)));
+    Handshake rejected;
+    BOOST_REQUIRE(rejected.Issue(secret, pairingId, clientNonce, now, challenge));
+    BOOST_REQUIRE(MakeSessionProof(wrongSecret, false, pairingId, clientNonce, challenge.serverNonce, proof));
+    BOOST_CHECK(!rejected.Verify(pairingId, HexStr(proof), now));
+    BOOST_REQUIRE(MakeSessionProof(secret, false, pairingId, clientNonce, challenge.serverNonce, proof));
+    BOOST_CHECK(!rejected.Verify(pairingId, HexStr(proof), now));
+    Handshake reflected;
+    BOOST_REQUIRE(reflected.Issue(secret, pairingId, clientNonce, now, challenge));
+    BOOST_CHECK(!reflected.Verify(pairingId, challenge.serverProof, now));
+}
 
 BOOST_FIXTURE_TEST_CASE(game_payment_journal_disk_reopen, BasicTestingSetup)
 {
