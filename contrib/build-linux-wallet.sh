@@ -119,16 +119,21 @@ else
   exit 1
 fi
 
-reset_qt_configure_state
+if [[ "${AGRARIAN_USE_STAGED_DEPENDS:-0}" != 1 ]]; then
+  reset_qt_configure_state
 
-echo "Building native depends for $HOST..."
-# The legacy depends system mutates depends/$HOST while configuring each
-# package. Package-level parallelism can race and remove headers/libs another
-# package is probing, so keep depends serial and use JOBS for the final wallet
-# compile below.
-make -C depends clean
-make -C depends HOST="$HOST" NO_QT=0 -j1
+  echo "Building native depends for $HOST..."
+  # The legacy depends system mutates depends/$HOST while configuring each
+  # package. A serial top-level depends build keeps its prefix consistent.
+  make -C depends clean
+  make -C depends HOST="$HOST" NO_QT=0 -j1
+fi
 require_path "$BASE_CONFIG"
+
+# CI can save completed dependency archives before wallet compilation starts.
+if [[ "${AGRARIAN_DEPENDS_ONLY:-0}" == 1 ]]; then
+  exit 0
+fi
 
 reset_configure_state
 ./autogen.sh

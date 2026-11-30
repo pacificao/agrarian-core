@@ -55,15 +55,64 @@ jobs:
             sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
             sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
           fi
-      - name: Build from the reviewed source
+      - name: Fingerprint the dependency toolchain
+        id: toolchain
         run: |
-          build_dir=$(mktemp -d "$RUNNER_TEMP/agrarian-source.XXXXXX")
-          bash contrib/export-release-source.sh "$GITHUB_SHA" "$build_dir"
+          fingerprint=$(
+            {
+              gcc --version
+              g++ --version
+              ld --version
+              cmake --version
+              ninja --version
+              pkg-config --version
+              make --version
+              dpkg-query -W -f='${Package}=${Version}\n' |
+                awk '/^[^=]*-dev=|^binutils[^=]*=|^gcc[^=]*=|^g\+\+[^=]*=|^[^=]*mingw[^=]*=|^libc6(=|:)/' |
+                LC_ALL=C sort
+              if [[ "$PLATFORM" == windows ]]; then
+                x86_64-w64-mingw32-gcc --version
+                x86_64-w64-mingw32-g++ --version
+                x86_64-w64-mingw32-ld --version
+              fi
+            } | sha256sum
+          )
+          echo "sha256=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+      - name: Stage the reviewed source
+        run: |
+          mkdir "$RUNNER_TEMP/agrarian-source"
+          bash contrib/export-release-source.sh "$GITHUB_SHA" "$RUNNER_TEMP/agrarian-source"
+      - name: Restore platform dependency archives
+        id: depends-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/agrarian-source/depends/built
+          key: agrarian-depends-v1-ubuntu24-${{ runner.arch }}-${{ matrix.platform }}-${{ steps.toolchain.outputs.sha256 }}-${{ hashFiles('depends/Makefile', 'depends/funcs.mk', 'depends/builders/**', 'depends/hosts/**', 'depends/packages/**', 'depends/patches/**', 'depends/config.guess', 'depends/config.sub', 'depends/config.site.in', 'contrib/build-linux-wallet.sh', 'contrib/build-win64-wallet.sh') }}
+      - name: Build or reuse the pinned dependencies
+        env:
+          AGRARIAN_DEPENDS_ONLY: '1'
+        run: |
+          cd "$RUNNER_TEMP/agrarian-source"
+          if [[ "$PLATFORM" == windows ]]; then
+            ./contrib/build-win64-wallet.sh
+          else
+            ./contrib/build-linux-wallet.sh
+          fi
+      - name: Save completed dependency archives
+        if: steps.depends-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/agrarian-source/depends/built
+          key: ${{ steps.depends-cache.outputs.cache-primary-key }}
+      - name: Build from the reviewed source
+        env:
+          AGRARIAN_USE_STAGED_DEPENDS: '1'
+        run: |
           mkdir "$RUNNER_TEMP/packages"
           mkdir "$RUNNER_TEMP/opencl-headers"
           cp -r /usr/include/CL "$RUNNER_TEMP/opencl-headers/"
           worker_flags="-I$RUNNER_TEMP/opencl-headers"
-          cd "$build_dir"
+          cd "$RUNNER_TEMP/agrarian-source"
           if [[ "$PLATFORM" == windows ]]; then
             POOL_MINER_CPPFLAGS="$worker_flags" ./contrib/build-win64-wallet.sh
             mkdir -p release

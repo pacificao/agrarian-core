@@ -67,6 +67,15 @@ The wallet build is sensitive to tool version mismatches:
 The helper scripts keep those rules in one place so the build is repeatable on a
 fresh server.
 
+GitHub's desktop candidate workflow caches only completed `depends/built`
+archives, separately for Linux and Windows (including Windows' native Qt host
+tools). The key includes the dependency recipes and build toolchain. Each job
+stages the exact commit in a fresh directory and still compiles and packages
+the wallet, checks the package hashes, and runs the package smoke tests.
+Dependency archives are saved before application compilation so a wallet
+compile failure does not force the next run to rebuild Qt. Installer binaries,
+signing keys, and credentials are never in this cache.
+
 Desktop mining and updates
 --------------------------
 
