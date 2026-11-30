@@ -504,6 +504,13 @@ public:
         const std::set<int>* setSubtractFeeFromOutputs = NULL);
     bool CreateTransaction(CScript scriptPubKey, const CAmount& nValue, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet, std::string& strFailReason, const CCoinControl* coinControl = NULL, AvailableCoinsType coin_type = ALL_COINS, bool useIX = false, CAmount nFeePay = 0);
     bool CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, std::string strCommand = "tx");
+    // Internal regtest path. Qt must independently authorize the exact quote;
+    // the wallet owns input values and change. These calls never relay.
+    bool PrepareRegtestGamePayment(const std::string& tradeId, const CScript& seller, CAmount amount,
+        const CScript& change, const CTransaction& unsignedTx, int64_t expiresAt, GamePaymentQuote& out);
+    GamePaymentJournalResult SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
+        const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
+        const CTransaction& unsignedTx, GamePaymentSeal& out);
     bool AddAccountingEntry(const CAccountingEntry&, CWalletDB & pwalletdb);
     int GenerateObfuscationOutputs(int nTotalValue, std::vector<CTxOut>& vout);
     bool CreateCoinStake(const CKeyStore& keystore, unsigned int nBits, int64_t nSearchInterval, CMutableTransaction& txNew, unsigned int& nTxNewTime);

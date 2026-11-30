@@ -2608,6 +2608,90 @@ bool CWallet::AddAccountingEntry(const CAccountingEntry& acentry, CWalletDB & pw
     return true;
 }
 
+namespace {
+bool GetGamePaymentFunding(const CWallet& wallet, const CTransaction& tx, const CScript& change,
+    std::vector<CAmount>& values)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(wallet.cs_wallet);
+    if (!pcoinsTip || (!change.empty() && ::IsMine(wallet, change) != ISMINE_SPENDABLE))
+        return false;
+    for (const auto& input : tx.vin) {
+        const auto& prev = input.prevout;
+        const auto* parent = wallet.GetWalletTx(prev.hash);
+        if (!parent || prev.n >= parent->vout.size() || parent->GetDepthInMainChain(false) < 1 ||
+            parent->GetBlocksToMaturity() > 0 || wallet.IsSpent(prev.hash, prev.n) ||
+            wallet.IsLockedCoin(prev.hash, prev.n) || wallet.IsMine(parent->vout[prev.n]) != ISMINE_SPENDABLE)
+            return false;
+
+        CCoins coins;
+        if (!pcoinsTip->GetCoins(prev.hash, coins)) return false;
+        mempool.pruneSpent(prev.hash, coins);
+        if (!coins.IsAvailable(prev.n) || coins.vout[prev.n] != parent->vout[prev.n]) return false;
+        values.push_back(coins.vout[prev.n].nValue);
+    }
+    return true;
+}
+} // namespace
+
+bool CWallet::PrepareRegtestGamePayment(const std::string& tradeId, const CScript& seller, CAmount amount,
+    const CScript& change, const CTransaction& unsignedTx, int64_t expiresAt, GamePaymentQuote& out)
+{
+    LOCK2(cs_main, cs_wallet);
+    out = GamePaymentQuote{};
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return false;
+    std::vector<CAmount> funding;
+    return GetGamePaymentFunding(*this, unsignedTx, change, funding) &&
+        BuildRegtestGamePaymentQuote(Params(), tradeId, seller, amount, change, unsignedTx, funding,
+            maxTxFee, GetTime(), expiresAt, out);
+}
+
+GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
+    const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
+    const CTransaction& unsignedTx, GamePaymentSeal& out)
+{
+    using Result = GamePaymentJournalResult;
+    LOCK2(cs_main, cs_wallet);
+    out = GamePaymentSeal{};
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked || approvedQuoteId.IsNull() ||
+        quote.quoteId != approvedQuoteId)
+        return Result::Invalid;
+
+    CWalletDB db(strWalletFile);
+    const auto prior = db.ReadGamePayment(Params(), quote.tradeId, quote.intentHash, out);
+    if (prior == Result::Existing && out.quoteId != approvedQuoteId) {
+        out = GamePaymentSeal{};
+        return Result::Conflict;
+    }
+    if (prior != Result::Missing) return prior;
+    const int64_t now = GetTime();
+    if (now < quote.issuedAt || now >= quote.expiresAt || IsLocked() || fWalletUnlockAnonymizeOnly)
+        return Result::Invalid;
+
+    std::vector<CAmount> funding;
+    GamePaymentQuote expected;
+    if (!GetGamePaymentFunding(*this, unsignedTx, change, funding) ||
+        !BuildRegtestGamePaymentQuote(Params(), quote.tradeId, seller, quote.sellerAtoms, change, unsignedTx,
+            funding, maxTxFee, quote.issuedAt, quote.expiresAt, expected) || expected.quoteId != approvedQuoteId ||
+        expected.intentHash != quote.intentHash || expected.feeAtoms != quote.feeAtoms ||
+        expected.debitAtoms != quote.debitAtoms)
+        return Result::Invalid;
+
+    CMutableTransaction candidate(unsignedTx);
+    for (size_t i = 0; i < candidate.vin.size(); ++i) {
+        const auto& prev = candidate.vin[i].prevout;
+        if (!SignSignature(*this, *GetWalletTx(prev.hash), candidate, i)) return Result::Invalid;
+    }
+    const CTransaction signedTx(candidate);
+    const auto size = ::GetSerializeSize(signedTx, SER_NETWORK, PROTOCOL_VERSION);
+    if (size >= MAX_STANDARD_TX_SIZE || expected.feeAtoms < ::minRelayTxFee.GetFee(size) ||
+        expected.feeAtoms < GetMinimumFee(size, nTxConfirmTarget, mempool))
+        return Result::Invalid;
+
+    return db.SealRegtestGamePaymentApproval(Params(), quote.tradeId, expected, approvedQuoteId,
+        signedTx, GetTime(), out);
+}
+
 CAmount CWallet::GetMinimumFee(unsigned int nTxBytes, unsigned int nConfirmTarget, const CTxMemPool& pool)
 {
     // payTxFee is user-set "I want to pay this much"

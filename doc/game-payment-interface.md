@@ -2,9 +2,10 @@
 
 This is the mock contract, not an advertised Core capability. Core 2.1.9 and
 2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
-development branch includes an internal journal and a regtest-only exact-quote
-validator. It registers no RPC, opens no IPC listener, and does not sign or
-broadcast. Do not enable legacy cookie RPC as a game fallback.
+development branch includes an internal journal and a regtest-only wallet path
+for exact quotes, signing, and sealing. It registers no RPC, opens no IPC
+listener, and does not broadcast. Do not enable legacy cookie RPC as a game
+fallback.
 
 ## Setup and trust boundary
 
@@ -120,6 +121,26 @@ raw signed bytes. Poll the original UUID after reconnect. Delivery independently
 checks the correct chain, seller output script, exact amount and confirmation
 policy, and atomically credits each `(network_id, genesis, txid, vout)` at most once.
 
+### Independent settlement verifier
+
+The game backend, not the player client, verifies the payment against an
+independently synced wallet-disabled node. Keep node RPC private; run the
+verifier with a narrow query interface and allow only the game backend to call
+it. No wallet, signing key, trade metadata, or passphrase belongs on this node.
+Use an indexed node (or a known block) for confirmed transaction lookup. Check
+the active branch, network ID, exact seller output and amount, and the configured
+confirmation threshold before granting the item. Reserve a unique
+`(network_id, genesis, txid, vout)` in the game database in the same operation
+that records delivery. Stale sync, network mismatch, reorg or unavailable node
+leaves verification pending; none is grounds to ask the player to pay again.
+
+An isolated Unraid regtest verifier is useful for testing now. A public P2P
+listener is optional and is not how purchases are verified. If a public peer
+is wanted, keep only chain P2P public and never expose daemon RPC. For production,
+prefer a wallet-disabled verifier reachable over private networking near the
+game backend; Unraid can remain a secondary peer or verifier. Verify both
+nodes agree at the tip before moving confirmation traffic to a new verifier.
+
 ## Regtest release gates
 
 The development quote validator takes a trusted unsigned template and wallet-
@@ -128,6 +149,11 @@ signed template before sealing. A sealed retry can recover even after the quote
 expires. A quote ID is not an authorization credential. Do not accept quotes,
 input values, or change ownership from the game. The validator does not verify
 chain spendability or script signatures and does not itself reserve inputs.
+The wallet adapter rechecks active-chain UTXOs, mempool spends, wallet-owned
+change, and the exact quote before signing with an already-unlocked regtest
+wallet. It checks current fee policy against the signed size before recording
+the seal. It still requires the caller to select inputs and reserve change, and
+does not provide the approval prompt, scoped unlocking, or relay.
 
 Not yet implemented: Windows and Linux IPC/discovery, explicit pairing/revocation,
 wallet-owned approval/unlock, wallet coin selection and change reservation,

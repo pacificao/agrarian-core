@@ -154,6 +154,69 @@ BOOST_FIXTURE_TEST_CASE(game_payment_quote_binds_exact_terms, TestingSetup)
     BOOST_CHECK(seal.signedBytes.empty());
 }
 
+BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, TestingSetup)
+{
+    struct RegtestOnly {
+        RegtestOnly() { SelectParams(CBaseChainParams::REGTEST); }
+        ~RegtestOnly() { SelectParams(CBaseChainParams::UNITTEST); }
+    } network;
+    CWalletDB storage("game-funding.dat", "cr+");
+    CWallet spending("game-funding.dat");
+    LOCK2(cs_main, spending.cs_wallet);
+    BOOST_REQUIRE(chainActive.Tip());
+    CKey buyer, seller, changeKey;
+    buyer.MakeNewKey(true);
+    seller.MakeNewKey(true);
+    changeKey.MakeNewKey(true);
+    BOOST_REQUIRE(spending.AddKey(buyer));
+    BOOST_REQUIRE(spending.AddKey(changeKey));
+    const auto buyerScript = GetScriptForDestination(buyer.GetPubKey().GetID());
+    const auto sellerScript = GetScriptForDestination(seller.GetPubKey().GetID());
+    const auto change = GetScriptForDestination(changeKey.GetPubKey().GetID());
+
+    CMutableTransaction funding;
+    funding.vin.emplace_back(uint256S("42"), 0);
+    funding.vout.emplace_back(2 * COIN, buyerScript);
+    CWalletTx knownFunding(&spending, CTransaction(funding));
+    // Synthetic confirmed wallet record in the isolated chainstate fixture.
+    knownFunding.hashBlock = chainActive.Tip()->GetBlockHash();
+    knownFunding.nIndex = 0;
+    knownFunding.fMerkleVerified = true;
+    const auto fundingId = knownFunding.GetHash();
+    spending.mapWallet.emplace(fundingId, knownFunding);
+    pcoinsTip->ModifyCoins(fundingId)->FromTx(knownFunding, chainActive.Height());
+
+    CMutableTransaction proposed;
+    proposed.vin.emplace_back(fundingId, 0);
+    proposed.vout.emplace_back(COIN, sellerScript);
+    proposed.vout.emplace_back(COIN - 10000, change);
+    const CTransaction unsignedTx(proposed);
+    const std::string trade = "112d3965-1b44-4d7b-b49c-ae3dae10bd8c";
+    GamePaymentQuote quote;
+    BOOST_CHECK(!spending.PrepareRegtestGamePayment(trade, sellerScript, COIN, sellerScript, unsignedTx, GetTime() + 60, quote));
+    BOOST_REQUIRE(spending.PrepareRegtestGamePayment(trade, sellerScript, COIN, change, unsignedTx, GetTime() + 60, quote));
+    BOOST_CHECK_EQUAL(quote.feeAtoms, 10000);
+
+    using Result = GamePaymentJournalResult;
+    GamePaymentSeal seal;
+    auto outpoint = proposed.vin.front().prevout;
+    spending.LockCoin(outpoint);
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Invalid);
+    spending.UnlockCoin(outpoint);
+    spending.fWalletUnlockAnonymizeOnly = true;
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Invalid);
+    spending.fWalletUnlockAnonymizeOnly = false;
+
+    proposed.vout.front().nValue -= 1;
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, CTransaction(proposed), seal) == Result::Invalid);
+    BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Stored);
+    const auto txid = seal.txid;
+    BOOST_CHECK(!mempool.exists(txid)); // The wallet adapter never broadcasts.
+    pcoinsTip->ModifyCoins(fundingId)->Spend(0);
+    BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Existing);
+    BOOST_CHECK(seal.txid == txid);
+}
+
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles
 #define RUN_TESTS 100
 
