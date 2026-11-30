@@ -8,6 +8,7 @@
 #include "wallet/walletdb.h"
 
 #include "base58.h"
+#include "chainparams.h"
 #include "init.h"
 #include "protocol.h"
 #include "serialize.h"
@@ -27,6 +28,100 @@ using namespace boost;
 using namespace std;
 
 static uint64_t nAccountingEntryNumber = 0;
+
+namespace {
+constexpr size_t MAX_GAME_PAYMENT_BYTES = 100000;
+
+bool IsGamePaymentId(const CChainParams& chain, const std::string& tradeId, const uint256& intentHash)
+{
+    if (chain.NetworkIDString().empty() || chain.HashGenesisBlock().IsNull() || intentHash.IsNull() || tradeId.size() != 36)
+        return false;
+    for (size_t i = 0; i < tradeId.size(); ++i) {
+        const char c = tradeId[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') return false;
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return tradeId != "00000000-0000-0000-0000-000000000000";
+}
+
+auto GamePaymentKey(const CChainParams& chain, const std::string& tradeId)
+{
+    // Mainnet, testnet and regtest share a genesis hash in Agrarian.
+    return make_pair(string("gamepayseal1"), make_pair(chain.NetworkIDString(),
+        make_pair(chain.HashGenesisBlock(), tradeId)));
+}
+
+bool IsTransparentPayment(const CTransaction& tx)
+{
+    if (tx.vin.empty() || tx.vout.empty() || tx.IsCoinBase() || tx.IsCoinStake() ||
+        tx.ContainsZerocoins())
+        return false;
+    for (const auto& in : tx.vin) {
+        if (in.prevout.IsNull() || in.scriptSig.empty()) return false;
+    }
+    return true;
+}
+
+bool IsValidSeal(const GamePaymentSeal& record)
+{
+    if (record.intentHash.IsNull() || record.quoteId.IsNull() || record.signedBytes.empty() ||
+        record.signedBytes.size() > MAX_GAME_PAYMENT_BYTES)
+        return false;
+    try {
+        CDataStream bytes(record.signedBytes, SER_NETWORK, PROTOCOL_VERSION);
+        CTransaction tx;
+        bytes >> tx;
+        return bytes.empty() && tx.GetHash() == record.txid && IsTransparentPayment(tx);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+} // namespace
+
+GamePaymentJournalResult CWalletDB::ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
+    const uint256& intentHash, GamePaymentSeal& out)
+{
+    out = GamePaymentSeal{};
+    if (!IsGamePaymentId(chain, tradeId, intentHash)) return GamePaymentJournalResult::Invalid;
+    const auto key = GamePaymentKey(chain, tradeId);
+    GamePaymentSeal record;
+    bool notFound = false;
+    if (!Read(key, record, &notFound))
+        return notFound ? GamePaymentJournalResult::Missing : GamePaymentJournalResult::StorageError;
+    if (!IsValidSeal(record)) return GamePaymentJournalResult::StorageError;
+    if (record.intentHash != intentHash) return GamePaymentJournalResult::Conflict;
+    out = std::move(record);
+    return GamePaymentJournalResult::Existing;
+}
+
+GamePaymentJournalResult CWalletDB::SealGamePayment(const CChainParams& chain, const std::string& tradeId,
+    const uint256& intentHash, const uint256& quoteId, const CTransaction& signedTx, GamePaymentSeal& out)
+{
+    const auto prior = ReadGamePayment(chain, tradeId, intentHash, out);
+    if (prior != GamePaymentJournalResult::Missing) return prior;
+    if (quoteId.IsNull() || !IsTransparentPayment(signedTx) ||
+        ::GetSerializeSize(signedTx, SER_NETWORK, PROTOCOL_VERSION) > MAX_GAME_PAYMENT_BYTES)
+        return GamePaymentJournalResult::Invalid;
+
+    const auto key = GamePaymentKey(chain, tradeId);
+    CDataStream bytes(SER_NETWORK, PROTOCOL_VERSION);
+    bytes << signedTx;
+    GamePaymentSeal record{intentHash, quoteId, signedTx.GetHash(), {bytes.begin(), bytes.end()}};
+    if (!TxnBegin()) return GamePaymentJournalResult::StorageError;
+    // A competing seal cannot overwrite the first winner, even if both saw Missing.
+    if (!Write(key, record, false)) {
+        if (!TxnAbort()) return GamePaymentJournalResult::StorageError;
+        const auto recovered = ReadGamePayment(chain, tradeId, intentHash, out);
+        return recovered == GamePaymentJournalResult::Missing ? GamePaymentJournalResult::StorageError : recovered;
+    }
+    // Override the wallet's asynchronous DB default before any caller may relay.
+    if (!TxnCommit(DB_TXN_SYNC)) return GamePaymentJournalResult::StorageError;
+    out = std::move(record);
+    return GamePaymentJournalResult::Stored;
+}
 
 //
 // CWalletDB

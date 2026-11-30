@@ -1,0 +1,120 @@
+# Native game payments: `agr-game-pay/1` draft
+
+This is the mock contract, not an advertised Core capability. Core 2.1.9 and
+2.1.10 ship general-purpose local RPC, not the game protocol. The journal on
+this branch is internal; it registers no RPC, opens no IPC listener, and does
+not sign or broadcast. Do not enable legacy cookie RPC as a game fallback.
+
+## Setup and trust boundary
+
+- Discover a running, supported Windows Qt wallet via a versioned local IPC
+  endpoint, independent of the install folder. If absent, offer to launch a
+  verified installed executable or direct the player to the official release.
+  Existing unsupported installations report `UNSUPPORTED_CORE`; never read
+  `.cookie` or change the player's `agrarian.conf` during discovery.
+- Use a Windows named pipe with a user/SYSTEM ACL and remote clients rejected.
+  Verify the local peer against the expected signed product identity before
+  exchanging credentials. The player consents in a Core-owned pairing prompt
+  for a selected wallet/network. Give the game a revocable capability restricted
+  to the operations below, not an RPC token. Store it per Windows user using OS
+  protected storage. Revoke locally in Core; close active sessions and require
+  fresh consent to repair. A revoked pairing cannot inspect or cancel payments;
+  it also cannot erase a payment seal. This is not a sandbox against arbitrary
+  malware running as the same Windows user.
+- The game draws the review inline. A game process cannot attest that a human
+  actually clicked a game button. A Core-owned approval overlay can appear over
+  the game (no browser or Qt main window), showing the same exact terms and
+  collecting any required passphrase. Treat the game button as “Continue” and
+  the Core overlay as the single final approval. Validate focus and overlay
+  behavior in the game's supported Windows display modes. The game never
+  collects the passphrase, gets a general unlock, or sends it to Core over IPC.
+  If wallet-owned approval UI is disallowed, that is a different security model
+  that would explicitly grant a paired game process spending authority.
+- Use transient protected memory, no passphrase in arguments, stdout, IPC,
+  logs, analytics, or network requests. Check the unlock and sign while holding
+  the appropriate wallet lock; restore the previous locked, staking-only, or
+  unlocked state on all exits. Never extend another operation's unlock lease.
+
+## Mock messages
+
+Use UTF-8 JSON request objects `{id,method,params}` and response objects
+`{id,result}` or `{id,error}`. IDs are request correlation values only, never
+authorization/recovery keys. Calls other than `discover` and `pair` require
+the paired local session; no auth data goes to the game server. Examples use
+mock addresses, quote IDs and TXIDs. Amounts are canonical decimal strings of
+integer base units (8 decimals per AGR), never JSON floating-point values.
+
+```json
+{"id":"1","method":"discover","params":{}}
+{"id":"1","result":{"protocol":"agr-game-pay/1","wallets":[{"wallet_id":"local-wallet-01","network":"regtest"}]}}
+{"id":"2","method":"pair","params":{"wallet_id":"local-wallet-01"}}
+{"id":"2","result":{"status":"paired","wallet_id":"local-wallet-01"}}
+{"id":"3","method":"prepare","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","wallet_id":"local-wallet-01","network":"regtest","seller_address":"REGTEST_SELLER_ADDRESS","amount_atoms":"1000000"}}
+{"id":"3","result":{"status":"review_required","quote_id":"opaque-quote-id","trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","network":"regtest","seller_address":"REGTEST_SELLER_ADDRESS","amount_atoms":"1000000","fee_atoms":"10000","total_debit_atoms":"1010000","expires_at":"2026-11-29T23:10:00Z"}}
+{"id":"4","method":"approve","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","quote_id":"opaque-quote-id"}}
+{"id":"4","result":{"status":"broadcast_unknown","txid":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+{"id":"5","method":"status","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64"}}
+{"id":"5","result":{"status":"broadcast","txid":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+{"id":"6","method":"cancel","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","quote_id":"opaque-quote-id"}}
+{"id":"6","error":{"code":"ALREADY_SEALED","message":"Payment already signed. Check status; do not submit it again."}}
+{"id":"7","error":{"code":"AUTH_FAILED","message":"Wallet unlock was unsuccessful."}}
+```
+
+`prepare` returns `review_required` or an already-sealed status, never a new
+quote for a sealed UUID. `approve` takes the quote ID only; a replacement quote
+requires a fresh review. Cancellation before signing returns `cancelled` and
+releases reservations; after sealing it cannot undo the transfer. A successful
+`broadcast` means Core observed submission/acceptance, not game settlement.
+
+| Error | Game action |
+| --- | --- |
+| `UNSUPPORTED_CORE`, `PAIRING_REQUIRED`, `PAIRING_REVOKED` | Guide the player through update/pairing; never fall back to wallet RPC. |
+| `WRONG_NETWORK`, `INVALID_ADDRESS`, `INVALID_AMOUNT`, `INSUFFICIENT_FUNDS` | Stop before approval and show the specific problem. |
+| `WALLET_LOCKED`, `AUTH_FAILED` | Let Core own any new unlock prompt; do not request a passphrase from the game. |
+| `QUOTE_EXPIRED`, `QUOTE_CHANGED` | Get a fresh quote for the same intent and show all terms again. |
+| `CANCELLED` | No signed payment; stop the current approval. |
+| `TRADE_CONFLICT`, `ALREADY_SEALED`, `STORAGE_UNCERTAIN` | Stop and reconcile; never create a replacement UUID to retry. |
+
+## Exact quote and recovery
+
+Bind the intent to the wallet, network ID and genesis, canonical trade UUID, canonical
+seller output script, exact integer recipient amount, and (if added to the
+protocol) a digest of authenticated order metadata. Derive the digest in Core.
+The quote additionally binds inputs, outputs (including change), exact fee,
+expiry and policy. Select inputs and reserve the change key when preparing;
+construct an unsigned template with fixed outputs and a conservative size/fee.
+Check policy, input availability, expiry and quote ID again before signing.
+Do not silently substitute inputs, alter output values or deduct fees from the
+seller. If the approved transaction cannot be signed as quoted, fail and show
+a new quote only before a seal exists.
+
+The wallet database is scoped by its wallet file and indexes the seal by chain
+network ID, genesis and UUID, never by pairing/session. Agrarian currently shares
+its genesis hash across mainnet, testnet and regtest, so a genesis match alone
+is not a network check. Serialize approvals under the wallet
+lock. Synchronously persist the approved intent hash, quote ID, TXID and exact
+signed bytes before any relay. Recovery must consume only those same persisted
+bytes and represent pending/spent inputs and change safely. A restore from a
+pre-seal backup, lost journal, database failure, or conflicting active chain
+transaction is **not** evidence of failure to pay; disable retry and reconcile
+with the independent settlement record. Do not roll a supported wallet back to
+a version with no journal support while any purchase is unresolved.
+
+After an interrupted relay, show **“Payment may already have been sent. Do not
+pay again. Check status.”** Include the original TXID when known, never return
+raw signed bytes. Poll the original UUID after reconnect. Delivery independently
+checks the correct chain, seller output script, exact amount and confirmation
+policy, and atomically credits each `(network_id, genesis, txid, vout)` at most once.
+
+## Regtest release gates
+
+Not yet implemented: Windows IPC/discovery, explicit pairing/revocation,
+wallet-owned approval/unlock, exact fee/reservation, and journal-driven relay
+and reconciliation. The isolated disk journal test does not cover any of these.
+Before release, use the actual Windows Qt wallet with a fresh encrypted regtest
+datadir and a separate regtest node. Run cancel, wrong passphrase, insufficient
+funds, wrong network, stale/altered quote, double-click, revoked credentials and
+wallet relock. Force exit before relay and immediately after relay before the
+first acknowledgment. Restart both the game and Core; recover the same UUID and
+TXID and verify exactly one matching confirmed seller output independently.
+Never run rehearsals against a mainnet wallet, fund, endpoint, or installation.

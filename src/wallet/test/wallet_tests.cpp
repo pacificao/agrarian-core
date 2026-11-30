@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "wallet/wallet.h"
+#include "chainparams.h"
+#include "protocol.h"
+#include "wallet/walletdb.h"
 
 #include <set>
 #include <stdint.h>
@@ -10,7 +13,70 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
+#include <boost/filesystem.hpp>
 #include "test_agrarian.h"
+
+BOOST_FIXTURE_TEST_CASE(game_payment_journal_disk_reopen, BasicTestingSetup)
+{
+    struct DiskWallet {
+        const boost::filesystem::path path = boost::filesystem::temp_directory_path() /
+            boost::filesystem::unique_path("agrarian-journal-%%%%-%%%%-%%%%-%%%%");
+        DiskWallet() { BOOST_REQUIRE(boost::filesystem::create_directory(path)); }
+        ~DiskWallet()
+        {
+            bitdb.Flush(true);
+            bitdb.Reset();
+            boost::system::error_code ec;
+            boost::filesystem::remove_all(path, ec);
+        }
+    } disk;
+
+    using Result = GamePaymentJournalResult;
+    const auto& chain = Params(CBaseChainParams::REGTEST);
+    const auto& otherChain = Params(CBaseChainParams::TESTNET);
+    BOOST_CHECK(chain.HashGenesisBlock() == otherChain.HashGenesisBlock());
+    const std::string tradeId = "bb9f93f3-4e95-4410-a041-5bdfec971f64";
+    const auto intent = uint256S("01");
+    const auto quote = uint256S("02");
+    const auto otherIntent = uint256S("03");
+    const auto otherQuote = uint256S("04");
+    CMutableTransaction candidate;
+    candidate.vin.emplace_back(uint256S("05"), 0, CScript() << OP_1);
+    candidate.vout.emplace_back(COIN, CScript() << OP_1);
+    const CTransaction original(candidate); // Structural fixture, not a valid spend or a broadcast.
+    candidate.vout.front().nValue -= 1;
+    const CTransaction replacement(candidate);
+    GamePaymentSeal record;
+
+    BOOST_REQUIRE(bitdb.Open(disk.path));
+    {
+        CWalletDB db("journal-test.dat", "cr+");
+        BOOST_CHECK(db.ReadGamePayment(chain, tradeId, intent, record) == Result::Missing);
+        BOOST_CHECK(db.SealGamePayment(chain, "malformed", intent, quote, original, record) == Result::Invalid);
+        candidate.vin.front().scriptSig.clear();
+        BOOST_CHECK(db.SealGamePayment(chain, tradeId, intent, quote, CTransaction(candidate), record) == Result::Invalid);
+        BOOST_REQUIRE(db.SealGamePayment(chain, tradeId, intent, quote, original, record) == Result::Stored);
+        BOOST_CHECK(record.txid == original.GetHash());
+    }
+    bitdb.Flush(true);
+    bitdb.Reset();
+    BOOST_REQUIRE(bitdb.Open(disk.path));
+    {
+        CWalletDB db("journal-test.dat");
+        BOOST_REQUIRE(db.SealGamePayment(chain, tradeId, intent, otherQuote, replacement, record) == Result::Existing);
+        BOOST_CHECK(record.quoteId == quote);
+        BOOST_CHECK(record.txid == original.GetHash());
+        CDataStream bytes(SER_NETWORK, PROTOCOL_VERSION);
+        bytes << original;
+        const std::vector<unsigned char> expected(bytes.begin(), bytes.end());
+        BOOST_CHECK(record.signedBytes == expected);
+        BOOST_CHECK(db.SealGamePayment(chain, tradeId, otherIntent, quote, replacement, record) == Result::Conflict);
+        BOOST_CHECK(record.signedBytes.empty());
+        BOOST_CHECK(db.ReadGamePayment(otherChain, tradeId, intent, record) == Result::Missing);
+        CWalletDB otherWallet("journal-test-other.dat", "cr+");
+        BOOST_CHECK(otherWallet.ReadGamePayment(chain, tradeId, intent, record) == Result::Missing);
+    }
+}
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles
 #define RUN_TESTS 100

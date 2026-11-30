@@ -25,9 +25,31 @@
 class CAccount;
 class CAccountingEntry;
 class CBitcoinAddress;
+class CChainParams;
 struct CBlockLocator;
 class CKeyPool;
 class CMasterKey;
+class CTransaction;
+
+// Internal recovery evidence. Never expose signedBytes over the game interface.
+struct GamePaymentSeal {
+    uint256 intentHash;
+    uint256 quoteId;
+    uint256 txid;
+    std::vector<unsigned char> signedBytes;
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action, int nType, int nVersion)
+    {
+        READWRITE(intentHash);
+        READWRITE(quoteId);
+        READWRITE(txid);
+        READWRITE(signedBytes);
+    }
+};
+
+enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError };
 class CScript;
 class CWallet;
 class CWalletTx;
@@ -97,6 +119,13 @@ public:
 
     bool WriteTx(uint256 hash, const CWalletTx& wtx);
     bool EraseTx(uint256 hash);
+
+    // Scope is the current wallet file, network ID and genesis, not the pairing/session.
+    GamePaymentJournalResult ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
+        const uint256& intentHash, GamePaymentSeal& out);
+    GamePaymentJournalResult SealGamePayment(const CChainParams& chain, const std::string& tradeId,
+        const uint256& intentHash, const uint256& quoteId, const CTransaction& signedTx,
+        GamePaymentSeal& out);
 
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta);
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata& keyMeta);

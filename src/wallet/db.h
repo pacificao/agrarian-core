@@ -117,8 +117,10 @@ private:
 
 protected:
     template <typename K, typename T>
-    bool Read(const K& key, T& value)
+    bool Read(const K& key, T& value, bool* notFound = nullptr)
     {
+        if (notFound)
+            *notFound = false;
         if (!pdb)
             return false;
 
@@ -132,22 +134,25 @@ protected:
         Dbt datValue;
         datValue.set_flags(DB_DBT_MALLOC);
         int ret = pdb->get(activeTxn, &datKey, &datValue, 0);
+        if (notFound)
+            *notFound = (ret == DB_NOTFOUND);
         memset(datKey.get_data(), 0, datKey.get_size());
         if (datValue.get_data() == NULL)
             return false;
 
         // Unserialize value
+        bool decoded = false;
         try {
             CDataStream ssValue((char*)datValue.get_data(), (char*)datValue.get_data() + datValue.get_size(), SER_DISK, CLIENT_VERSION);
             ssValue >> value;
+            decoded = true;
         } catch (const std::exception&) {
-            return false;
         }
 
         // Clear and free memory
         memset(datValue.get_data(), 0, datValue.get_size());
         free(datValue.get_data());
-        return (ret == 0);
+        return ret == 0 && decoded;
     }
 
     template <typename K, typename T>
@@ -281,11 +286,11 @@ public:
         return true;
     }
 
-    bool TxnCommit()
+    bool TxnCommit(u_int32_t flags = 0)
     {
         if (!pdb || !activeTxn)
             return false;
-        int ret = activeTxn->commit(0);
+        int ret = activeTxn->commit(flags);
         activeTxn = NULL;
         return (ret == 0);
     }
