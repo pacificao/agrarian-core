@@ -2692,6 +2692,59 @@ GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymen
         signedTx, GetTime(), out);
 }
 
+GamePaymentRelayResult CWallet::RelaySealedRegtestGamePayment(const std::string& tradeId,
+    const uint256& intentHash, const uint256& approvedQuoteId, uint256& txid)
+{
+    using Result = GamePaymentRelayResult;
+    LOCK2(cs_main, cs_wallet);
+    txid.SetNull();
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return Result::Unavailable;
+    if (approvedQuoteId.IsNull()) return Result::Invalid;
+
+    CWalletDB db(strWalletFile);
+    GamePaymentSeal seal;
+    const auto saved = db.ReadGamePayment(Params(), tradeId, intentHash, seal);
+    if (saved == GamePaymentJournalResult::StorageError) return Result::StorageError;
+    if (saved != GamePaymentJournalResult::Existing || seal.quoteId != approvedQuoteId)
+        return Result::Invalid;
+
+    CDataStream raw(seal.signedBytes, SER_NETWORK, PROTOCOL_VERSION);
+    CTransaction tx;
+    try {
+        CDataStream decoded(raw);
+        decoded >> tx;
+        if (!decoded.empty() || tx.GetHash() != seal.txid) return Result::StorageError;
+    } catch (const std::exception&) {
+        return Result::StorageError;
+    }
+    txid = seal.txid;
+
+    CTransaction observed;
+    uint256 blockHash;
+    if (GetTransaction(txid, observed, blockHash, true) && !blockHash.IsNull()) {
+        const auto block = mapBlockIndex.find(blockHash);
+        if (block != mapBlockIndex.end() && chainActive.Contains(block->second)) return Result::Confirmed;
+    }
+
+    CWalletTx wtx(this, tx);
+    wtx.fFromMe = true;
+    wtx.fTimeReceivedIsTxTime = true;
+    if (!AddToWallet(wtx)) return Result::BroadcastUnknown;
+    // AddToWallet can skip its disk write on retry after an earlier failure.
+    // Persist the existing wallet record before submitting in either case.
+    const auto* savedWalletTx = GetWalletTx(txid);
+    if (!savedWalletTx || !db.WriteTx(txid, *savedWalletTx)) return Result::BroadcastUnknown;
+
+    if (!mempool.exists(txid)) {
+        CValidationState state;
+        if (!::AcceptToMemoryPool(mempool, state, tx, false, nullptr, true))
+            return Result::BroadcastUnknown;
+    }
+    RelayTransaction(tx, raw);
+    // Local mempool acceptance is not delivery or confirmation by another node.
+    return Result::Broadcast;
+}
+
 CAmount CWallet::GetMinimumFee(unsigned int nTxBytes, unsigned int nConfirmTarget, const CTxMemPool& pool)
 {
     // payTxFee is user-set "I want to pay this much"

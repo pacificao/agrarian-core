@@ -3,9 +3,8 @@
 This is the mock contract, not an advertised Core capability. Core 2.1.9 and
 2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
 development branch includes an internal journal and a regtest-only wallet path
-for exact quotes, signing, and sealing. It registers no RPC, opens no IPC
-listener, and does not broadcast. Do not enable legacy cookie RPC as a game
-fallback.
+for exact quotes, signing, sealing and relay. It registers no RPC and opens no
+IPC listener. Do not enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -52,6 +51,55 @@ fallback.
 
 ## Mock messages
 
+### Discovery, framing and session
+
+The Windows endpoint is `\\.\pipe\Agrarian.Core.GamePay.v1.<interactive-logon-SID>`.
+Core hosts one broker per interactive logon session; it advertises only wallets
+available in that session. Use the logon SID for connection isolation (not the
+account SID, which can be shared by multiple logon sessions). The ACL grants
+access only to that logon SID and SYSTEM, and the pipe rejects remote clients.
+The broker uses first-instance protection and fails closed if that name is
+already owned by another process.
+Do not open a connection using a pipe path supplied by the game server. On Linux
+the proposed endpoint is `$XDG_RUNTIME_DIR/agrarian/gamepay-v1.sock` with the
+private-directory checks above. An unavailable or incompatible endpoint is not
+a reason to try general RPC.
+
+Both use a bidirectional byte stream: a four-byte unsigned little-endian length
+followed by that many UTF-8 JSON bytes. Valid payload length is 1–65,536 bytes.
+Reject malformed frames and close the connection. A connection starts
+unauthenticated; only `discover`, `pair`, `session_challenge`, and `open_session`
+are accepted there.
+`pair` requires Core UI consent and returns the pairing ID and a random secret
+once over the local channel. The launcher must verify it is talking to the
+expected local Core before storing the secret. For `session_challenge`, send
+`{pairing_id,client_nonce}` and receive `{server_nonce,server_proof}`. The
+nonces are independent 32-byte random values encoded as lowercase hex. The
+pairing ID is 16 random bytes encoded the same way. Verify `server_proof`, then
+send `{pairing_id,client_proof}` to `open_session` on the same connection. Each
+proof is lowercase hex of HMAC-SHA-256 using the 32-byte pairing secret as the
+key. The message is five ASCII lines, separated by LF with no final LF:
+`agr-game-pay/1 session`, `server` or `client`, pairing ID, client nonce, server
+nonce. Compare proofs in constant time. The challenge is single-use and expires
+after 30 seconds; a reconnect starts a new handshake. The secret is transmitted
+only during local pairing, never in either handshake or to the game server.
+The authenticated session is bound to that connection,
+wallet, and network. Call `open_session` again on reconnect; never cache a
+connection state as authority to approve. Revocation closes active sessions and
+rejects future ones. A paired session does not authorize either a signature or
+a payment without Core's approval UI.
+
+Handshake test vector (not credentials): pairing ID `11` repeated 16 times,
+client nonce `22` repeated 32 times, server nonce `33` repeated 32 times, and
+secret `44` repeated 32 times (decoded as bytes for the HMAC key):
+
+```text
+server e870f5210a02ee6cd828564d12deffe93de77eb6c69405fdaa952df7674147c8
+client 8a7c61e842b2787c54f4f3305d31389bc23fb80ccaee875bd58ea859570aa02a
+```
+
+### Buyer
+
 Use UTF-8 JSON request objects `{id,method,params}` and response objects
 `{id,result}` or `{id,error}`. IDs are request correlation values only, never
 authorization/recovery keys. Calls other than `discover` and `pair` require
@@ -63,7 +111,7 @@ integer base units (8 decimals per AGR), never JSON floating-point values.
 {"id":"1","method":"discover","params":{}}
 {"id":"1","result":{"protocol":"agr-game-pay/1","wallets":[{"wallet_id":"local-wallet-01","network":"regtest"}]}}
 {"id":"2","method":"pair","params":{"wallet_id":"local-wallet-01"}}
-{"id":"2","result":{"status":"paired","wallet_id":"local-wallet-01"}}
+{"id":"2","result":{"status":"paired","wallet_id":"local-wallet-01","pairing_id":"LOCAL_HEX_ID","pairing_secret":"LOCAL_HEX_SECRET"}}
 {"id":"3","method":"prepare","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","wallet_id":"local-wallet-01","network":"regtest","seller_address":"REGTEST_SELLER_ADDRESS","amount_atoms":"1000000"}}
 {"id":"3","result":{"status":"review_required","quote_id":"opaque-quote-id","trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","network":"regtest","seller_address":"REGTEST_SELLER_ADDRESS","amount_atoms":"1000000","fee_atoms":"10000","total_debit_atoms":"1010000","expires_at":"2026-11-29T23:10:00Z"}}
 {"id":"4","method":"approve","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","quote_id":"opaque-quote-id"}}
@@ -89,6 +137,40 @@ releases reservations; after sealing it cannot undo the transfer. A successful
 | `QUOTE_EXPIRED`, `QUOTE_CHANGED` | Get a fresh quote for the same intent and show all terms again. |
 | `CANCELLED` | No signed payment; stop the current approval. |
 | `TRADE_CONFLICT`, `ALREADY_SEALED`, `STORAGE_UNCERTAIN` | Stop and reconcile; never create a replacement UUID to retry. |
+
+### Seller receiving address and proof
+
+In a paired seller session call `receive`. Core verifies network and wallet
+scope, checks the challenge shape, and gets player approval before allocating
+an address or signing proof. The game backend issues the challenge, sets its
+expiry, binds it to the authenticated seller, trade and network, and consumes
+it when accepting proof. Core does not contact the backend and does not rely
+on game-provided metadata to decide that a challenge is unused. Treat the
+challenge as opaque and never expose a generic message-signing method.
+
+```json
+{"id":"8","method":"receive","params":{"trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","wallet_id":"local-wallet-01","network":"regtest","challenge":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
+{"id":"8","result":{"status":"ready","trade_id":"bb9f93f3-4e95-4410-a041-5bdfec971f64","network":"regtest","seller_address":"REGTEST_P2PKH_ADDRESS","proof_scheme":"agr-game-receive/1","address_proof":"BASE64_COMPACT_SIGNATURE"}}
+```
+
+Core durably assigns one fresh wallet-owned P2PKH address per wallet, network
+and trade UUID before returning it. Subsequent approved requests for the same
+trade use that address, even after restarting or re-pairing. A new challenge
+means a fresh proof, not a new address. The buyer must use the address pinned
+by the game backend for that trade. `receive` can report `PAIRING_REQUIRED`,
+`WRONG_NETWORK`, `INVALID_CHALLENGE`, `WALLET_LOCKED`, `AUTH_FAILED`,
+`CANCELLED`, `ADDRESS_UNAVAILABLE` or `STORAGE_UNCERTAIN`.
+
+Canonical proof input: the five ASCII lines `agr-game-receive/1`, network ID,
+lowercase trade UUID, canonical case-sensitive Base58 address, and lowercase
+hex challenge (32 random bytes). Join with LF and **no final LF**. Hash the raw
+bytes twice with SHA-256 (no wallet message-magic prefix, length prefix, or JSON
+serialization). `address_proof` is standard padded Base64 of a 65-byte
+recoverable secp256k1 compact signature. The server verifies that the recovered
+public key produces the submitted canonical address on the expected network;
+then it atomically consumes the authenticated unexpired challenge and records
+the seller address. This proves only address control for that trade, not payment
+or identity outside the game account.
 
 ## Exact quote and recovery
 
@@ -153,12 +235,14 @@ The wallet adapter rechecks active-chain UTXOs, mempool spends, wallet-owned
 change, and the exact quote before signing with an already-unlocked regtest
 wallet. It checks current fee policy against the signed size before recording
 the seal. It still requires the caller to select inputs and reserve change, and
-does not provide the approval prompt, scoped unlocking, or relay.
+does not provide the approval prompt or scoped unlocking. The separate relay
+path reads only the previously sealed exact bytes and returns the original
+TXID, whether the result is local broadcast, confirmation or unknown.
 
 Not yet implemented: Windows and Linux IPC/discovery, explicit pairing/revocation,
 wallet-owned approval/unlock, wallet coin selection and change reservation,
-and journal-driven relay and reconciliation. The isolated disk journal and
-offline quote tests do not cover those integrations.
+seller receiving-address/proof, and game-side status and settlement. The isolated
+wallet tests do not cover those integrations.
 The game-payment release requires a packaged Qt wallet and native game client
 on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
 Linux targets and check the approval prompt on Wayland and X11. Run a fresh

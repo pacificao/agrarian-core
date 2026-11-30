@@ -160,6 +160,9 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
         RegtestOnly() { SelectParams(CBaseChainParams::REGTEST); }
         ~RegtestOnly() { SelectParams(CBaseChainParams::UNITTEST); }
     } network;
+    struct MempoolCleanup {
+        ~MempoolCleanup() { mempool.clear(); }
+    } mempoolCleanup;
     CWalletDB storage("game-funding.dat", "cr+");
     CWallet spending("game-funding.dat");
     LOCK2(cs_main, spending.cs_wallet);
@@ -212,9 +215,26 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Stored);
     const auto txid = seal.txid;
     BOOST_CHECK(!mempool.exists(txid)); // The wallet adapter never broadcasts.
+    using RelayResult = GamePaymentRelayResult;
+    uint256 submitted;
+    BOOST_CHECK(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, uint256S("ff"), submitted) == RelayResult::Invalid);
+    BOOST_CHECK(submitted.IsNull());
+    BOOST_CHECK(!mempool.exists(txid));
+    BOOST_REQUIRE(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::Broadcast);
+    BOOST_CHECK(submitted == txid);
+    BOOST_CHECK(mempool.exists(txid));
+    const auto mempoolSize = mempool.size();
+    BOOST_CHECK(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::Broadcast);
+    BOOST_CHECK(submitted == txid);
+    BOOST_CHECK_EQUAL(mempool.size(), mempoolSize);
+
+    mempool.clear();
     pcoinsTip->ModifyCoins(fundingId)->Spend(0);
     BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::Existing);
     BOOST_CHECK(seal.txid == txid);
+    BOOST_CHECK(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::BroadcastUnknown);
+    BOOST_CHECK(submitted == txid);
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
 }
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles

@@ -74,6 +74,8 @@ class CReserveKey;
 class CScript;
 class CWalletTx;
 
+enum class GamePaymentRelayResult { Unavailable, Invalid, StorageError, BroadcastUnknown, Broadcast, Confirmed };
+
 /** (client) version numbers for particular wallet features */
 enum WalletFeature {
     FEATURE_BASE = 10500, // the earliest version new wallets supports (only useful for getinfo's clientversion output)
@@ -511,6 +513,10 @@ public:
     GamePaymentJournalResult SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
         const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
         const CTransaction& unsignedTx, GamePaymentSeal& out);
+    // Does not sign or accept transaction bytes from the caller. Only the
+    // previously sealed transaction for this exact approval may be submitted.
+    GamePaymentRelayResult RelaySealedRegtestGamePayment(const std::string& tradeId,
+        const uint256& intentHash, const uint256& approvedQuoteId, uint256& txid);
     bool AddAccountingEntry(const CAccountingEntry&, CWalletDB & pwalletdb);
     int GenerateObfuscationOutputs(int nTotalValue, std::vector<CTxOut>& vout);
     bool CreateCoinStake(const CKeyStore& keystore, unsigned int nBits, int64_t nSearchInterval, CMutableTransaction& txNew, unsigned int& nTxNewTime);
