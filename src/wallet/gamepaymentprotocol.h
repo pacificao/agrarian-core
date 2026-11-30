@@ -124,5 +124,33 @@ private:
     std::map<std::string, Record> records;
 };
 
+#if defined(__linux__)
+// Local transport only; this does not start on its own or dispatch wallet calls.
+class LinuxLocalListener
+{
+public:
+    LinuxLocalListener() = default;
+    ~LinuxLocalListener();
+    LinuxLocalListener(const LinuxLocalListener&) = delete;
+    LinuxLocalListener& operator=(const LinuxLocalListener&) = delete;
+    bool Start(const std::string& runtimeDir);
+    // Returns a nonblocking descriptor owned by the caller, or -1. A peer UID
+    // check is not application authentication; perform the session handshake.
+    int AcceptOwnUser() const;
+    int Descriptor() const { return listener; }
+    const std::string& Path() const { return path; }
+
+private:
+    int listener{-1};
+    int directory{-1};
+    unsigned long long device{0};
+    unsigned long long inode{0};
+    std::string path;
+    void Close();
+};
+
+bool IsOwnUserSocket(int fd);
+#endif
+
 } // namespace gamepay
 #endif

@@ -14,6 +14,18 @@
 #include <openssl/rand.h>
 #include <set>
 
+#if defined(__linux__)
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <memory>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 namespace gamepay {
 namespace {
 bool LowerHex(const std::string& value, size_t bytes)
@@ -241,4 +253,95 @@ DispatchResult PairingRegistry::Authorize(const LocalSession& session, const Req
     out = scope;
     return DispatchResult::Allowed;
 }
+
+#if defined(__linux__)
+namespace {
+constexpr char GAME_SOCKET_NAME[] = "gamepay-v1.sock";
+
+bool IsPrivateDirectory(int fd)
+{
+    struct stat info{};
+    return fd >= 0 && fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) &&
+        info.st_uid == geteuid() && (info.st_mode & 07777) == 0700;
+}
+} // namespace
+
+bool IsOwnUserSocket(int fd)
+{
+    struct ucred credential{};
+    socklen_t size = sizeof(credential);
+    return fd >= 0 && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credential, &size) == 0 &&
+        size == sizeof(credential) && credential.pid > 0 && credential.uid == geteuid();
+}
+
+LinuxLocalListener::~LinuxLocalListener()
+{
+    Close();
+}
+
+bool LinuxLocalListener::Start(const std::string& runtimeDir)
+{
+    if (listener >= 0 || directory >= 0 || runtimeDir.empty() || runtimeDir.front() != '/' ||
+        runtimeDir.find('\0') != std::string::npos || geteuid() == 0) return false;
+    const std::unique_ptr<char, decltype(&std::free)> canonical(realpath(runtimeDir.c_str(), nullptr), &std::free);
+    if (!canonical || runtimeDir != canonical.get()) return false;
+    const auto socketPath = runtimeDir + "/agrarian/" + GAME_SOCKET_NAME;
+    sockaddr_un address{};
+    if (socketPath.size() >= sizeof(address.sun_path)) return false;
+
+    const int runtime = open(runtimeDir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (!IsPrivateDirectory(runtime) || (mkdirat(runtime, "agrarian", 0700) != 0 && errno != EEXIST)) {
+        if (runtime >= 0) close(runtime);
+        return false;
+    }
+    directory = openat(runtime, "agrarian", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(runtime);
+
+    const auto fail = [&]() { Close(); return false; };
+    if (!IsPrivateDirectory(directory)) return fail();
+    listener = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (listener < 0) return fail();
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
+    // An existing entry (including a stale socket) is never removed at bind.
+    // This prevents accidentally taking over another running broker's name.
+    if (bind(listener, reinterpret_cast<sockaddr*>(&address),
+            offsetof(sockaddr_un, sun_path) + socketPath.size() + 1) != 0) return fail();
+
+    struct stat info{};
+    if (fstatat(directory, GAME_SOCKET_NAME, &info, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISSOCK(info.st_mode) || info.st_uid != geteuid()) return fail();
+    device = info.st_dev;
+    inode = info.st_ino;
+    if (fchmodat(directory, GAME_SOCKET_NAME, 0600, 0) != 0 || listen(listener, 8) != 0) return fail();
+    path = socketPath;
+    return true;
+}
+
+int LinuxLocalListener::AcceptOwnUser() const
+{
+    if (listener < 0) return -1;
+    const int peer = accept4(listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (peer < 0) return -1;
+    if (IsOwnUserSocket(peer)) return peer;
+    close(peer);
+    return -1;
+}
+
+void LinuxLocalListener::Close()
+{
+    if (directory >= 0 && inode != 0) {
+        struct stat info{};
+        if (fstatat(directory, GAME_SOCKET_NAME, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISSOCK(info.st_mode) && info.st_dev == device && info.st_ino == inode)
+            unlinkat(directory, GAME_SOCKET_NAME, 0);
+    }
+    if (listener >= 0) close(listener);
+    if (directory >= 0) close(directory);
+    listener = -1;
+    directory = -1;
+    device = inode = 0;
+    path.clear();
+}
+#endif
 } // namespace gamepay

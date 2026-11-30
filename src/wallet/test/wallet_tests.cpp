@@ -21,6 +21,76 @@
 #include <boost/filesystem.hpp>
 #include "test_agrarian.h"
 
+#if defined(__linux__)
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+BOOST_AUTO_TEST_CASE(game_payment_linux_local_listener)
+{
+    if (geteuid() == 0) {
+        BOOST_TEST_MESSAGE("Linux game transport intentionally does not run as root");
+        return;
+    }
+    namespace fs = boost::filesystem;
+    struct RuntimeFixture {
+        const fs::path path = fs::temp_directory_path() / fs::unique_path("agr-app-%%%%-%%%%-%%%%");
+        RuntimeFixture() { BOOST_REQUIRE(mkdir(path.c_str(), 0700) == 0); }
+        ~RuntimeFixture()
+        {
+            boost::system::error_code error;
+            fs::remove_all(path, error);
+        }
+    } runtime;
+    struct Descriptor {
+        int value;
+        ~Descriptor() { if (value >= 0) close(value); }
+    };
+    const auto path = runtime.path.string();
+
+    gamepay::LinuxLocalListener invalid;
+    BOOST_CHECK(!invalid.Start("relative"));
+    BOOST_REQUIRE(mkdir((path + "/public").c_str(), 0755) == 0);
+    BOOST_CHECK(!invalid.Start(path + "/public"));
+    BOOST_REQUIRE(symlink(path.c_str(), (path + "/runtime-link").c_str()) == 0);
+    BOOST_CHECK(!invalid.Start(path + "/runtime-link"));
+    const auto socketPath = path + "/agrarian/gamepay-v1.sock";
+    {
+        gamepay::LinuxLocalListener broker;
+        BOOST_REQUIRE(broker.Start(path));
+        BOOST_CHECK_EQUAL(broker.Path(), socketPath);
+        BOOST_CHECK(!invalid.Start(path)); // Do not unlink another listener's socket.
+        BOOST_CHECK_EQUAL(broker.AcceptOwnUser(), -1);
+
+        struct stat info{};
+        BOOST_REQUIRE(lstat(socketPath.c_str(), &info) == 0);
+        BOOST_CHECK(S_ISSOCK(info.st_mode));
+        BOOST_CHECK_EQUAL(info.st_mode & 0777, 0600);
+
+        Descriptor client{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+        BOOST_REQUIRE(client.value >= 0);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        BOOST_REQUIRE(socketPath.size() < sizeof(address.sun_path));
+        std::memcpy(address.sun_path, socketPath.c_str(), socketPath.size() + 1);
+        BOOST_REQUIRE(connect(client.value, reinterpret_cast<sockaddr*>(&address),
+            offsetof(sockaddr_un, sun_path) + socketPath.size() + 1) == 0);
+        Descriptor server{broker.AcceptOwnUser()};
+        BOOST_REQUIRE(server.value >= 0);
+        BOOST_CHECK(gamepay::IsOwnUserSocket(client.value));
+        BOOST_CHECK(gamepay::IsOwnUserSocket(server.value));
+    }
+    struct stat removed{};
+    BOOST_CHECK(lstat(socketPath.c_str(), &removed) != 0);
+    BOOST_REQUIRE(symlink("missing", socketPath.c_str()) == 0);
+    BOOST_CHECK(!invalid.Start(path));
+    BOOST_REQUIRE(lstat(socketPath.c_str(), &removed) == 0);
+    BOOST_CHECK(S_ISLNK(removed.st_mode));
+}
+#endif
+
 BOOST_AUTO_TEST_CASE(game_payment_local_framing_and_session)
 {
     using namespace gamepay;

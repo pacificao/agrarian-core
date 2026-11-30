@@ -6,8 +6,9 @@ development branch includes an internal journal and regtest-only wallet paths
 for exact quotes, signing, sealing, relay and seller address proof. It also
 includes a shared frame decoder, strict request parser, single-use session
 challenge, and in-memory regtest pairing registry with wallet/network scope
-checks and revocation. It registers no RPC and opens no IPC listener. Do not
-enable legacy cookie RPC as a game fallback.
+checks and revocation. A Linux listener helper exists but is not started by
+Qt. No payment RPC or desktop endpoint is active. Do not enable legacy cookie
+RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -71,8 +72,10 @@ The broker uses first-instance protection and fails closed if that name is
 already owned by another process.
 Do not open a connection using a pipe path supplied by the game server. On Linux
 the proposed endpoint is `$XDG_RUNTIME_DIR/agrarian/gamepay-v1.sock` with the
-private-directory checks above. An unavailable or incompatible endpoint is not
-a reason to try general RPC.
+private-directory checks above. For now, an existing socket makes the helper
+fail closed; it will not remove an active or unknown socket during startup.
+Safe recovery of a stale socket after a crash is still a release gate. An
+unavailable or incompatible endpoint is not a reason to try general RPC.
 
 Both use a bidirectional byte stream: a four-byte unsigned little-endian length
 followed by that many UTF-8 JSON bytes. Valid payload length is 1–65,536 bytes.
