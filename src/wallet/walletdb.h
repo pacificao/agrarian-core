@@ -30,6 +30,29 @@ struct CBlockLocator;
 class CKeyPool;
 class CMasterKey;
 class CTransaction;
+class CScript;
+
+// Internal quote built from wallet-resolved input values and change, never
+// amounts or change ownership asserted by the game.
+struct GamePaymentQuote {
+    std::string tradeId;
+    uint256 intentHash;
+    uint256 templateHash;
+    uint256 quoteId;
+    CAmount sellerAtoms{0};
+    CAmount feeAtoms{0};
+    CAmount debitAtoms{0};
+    int64_t issuedAt{0};
+    int64_t expiresAt{0};
+};
+
+bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& tradeId,
+    const CScript& seller, CAmount sellerAtoms, const CScript& walletChange,
+    const CTransaction& unsignedTx, const std::vector<CAmount>& walletInputValues,
+    CAmount maximumFee, int64_t now, int64_t expiresAt, GamePaymentQuote& out);
+
+bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
+    const uint256& approvedQuoteId, const CTransaction& signedTx, int64_t now);
 
 // Internal recovery evidence. Never expose signedBytes over the game interface.
 struct GamePaymentSeal {
@@ -50,7 +73,6 @@ struct GamePaymentSeal {
 };
 
 enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError };
-class CScript;
 class CWallet;
 class CWalletTx;
 class CDeterministicMint;
@@ -126,6 +148,10 @@ public:
     GamePaymentJournalResult SealGamePayment(const CChainParams& chain, const std::string& tradeId,
         const uint256& intentHash, const uint256& quoteId, const CTransaction& signedTx,
         GamePaymentSeal& out);
+    // This entry point is only for a quote kept in Core's trusted local session.
+    GamePaymentJournalResult SealRegtestGamePaymentApproval(const CChainParams& chain,
+        const std::string& tradeId, const GamePaymentQuote& quote, const uint256& approvedQuoteId,
+        const CTransaction& signedTx, int64_t now, GamePaymentSeal& out);
 
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata& keyMeta);
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata& keyMeta);

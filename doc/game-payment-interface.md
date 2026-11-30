@@ -1,9 +1,10 @@
 # Native game payments: `agr-game-pay/1` draft
 
 This is the mock contract, not an advertised Core capability. Core 2.1.9 and
-2.1.10 ship general-purpose local RPC, not the game protocol. The journal on
-this branch is internal; it registers no RPC, opens no IPC listener, and does
-not sign or broadcast. Do not enable legacy cookie RPC as a game fallback.
+2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
+development branch includes an internal journal and a regtest-only exact-quote
+validator. It registers no RPC, opens no IPC listener, and does not sign or
+broadcast. Do not enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
@@ -108,9 +109,17 @@ policy, and atomically credits each `(network_id, genesis, txid, vout)` at most 
 
 ## Regtest release gates
 
+The development quote validator takes a trusted unsigned template and wallet-
+resolved input values, calculates the exact fee/debit, and checks the proposed
+signed template before sealing. A sealed retry can recover even after the quote
+expires. A quote ID is not an authorization credential. Do not accept quotes,
+input values, or change ownership from the game. The validator does not verify
+chain spendability or script signatures and does not itself reserve inputs.
+
 Not yet implemented: Windows IPC/discovery, explicit pairing/revocation,
-wallet-owned approval/unlock, exact fee/reservation, and journal-driven relay
-and reconciliation. The isolated disk journal test does not cover any of these.
+wallet-owned approval/unlock, wallet coin selection and change reservation,
+and journal-driven relay and reconciliation. The isolated disk journal and
+offline quote tests do not cover those integrations.
 Before release, use the actual Windows Qt wallet with a fresh encrypted regtest
 datadir and a separate regtest node. Run cancel, wrong passphrase, insufficient
 funds, wrong network, stale/altered quote, double-click, revoked credentials and

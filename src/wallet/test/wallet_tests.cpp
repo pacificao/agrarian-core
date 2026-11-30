@@ -5,6 +5,8 @@
 #include "wallet/wallet.h"
 #include "chainparams.h"
 #include "protocol.h"
+#include "script/sign.h"
+#include "script/standard.h"
 #include "wallet/walletdb.h"
 
 #include <set>
@@ -76,6 +78,80 @@ BOOST_FIXTURE_TEST_CASE(game_payment_journal_disk_reopen, BasicTestingSetup)
         CWalletDB otherWallet("journal-test-other.dat", "cr+");
         BOOST_CHECK(otherWallet.ReadGamePayment(chain, tradeId, intent, record) == Result::Missing);
     }
+}
+
+BOOST_FIXTURE_TEST_CASE(game_payment_quote_binds_exact_terms, TestingSetup)
+{
+    const auto& regtest = Params(CBaseChainParams::REGTEST);
+    const auto& mainnet = Params(CBaseChainParams::MAIN);
+    const std::string trade = "bb9f93f3-4e95-4410-a041-5bdfec971f64";
+    CKey sellerKey, changeKey, unrelatedKey, inputKey;
+    sellerKey.MakeNewKey(true);
+    changeKey.MakeNewKey(true);
+    unrelatedKey.MakeNewKey(true);
+    inputKey.MakeNewKey(true);
+    const auto seller = GetScriptForDestination(sellerKey.GetPubKey().GetID());
+    const auto change = GetScriptForDestination(changeKey.GetPubKey().GetID());
+    const auto unrelated = GetScriptForDestination(unrelatedKey.GetPubKey().GetID());
+    const auto inputScript = GetScriptForDestination(inputKey.GetPubKey().GetID());
+    CMutableTransaction tx;
+    tx.vin.emplace_back(uint256S("05"), 0);
+    tx.vout.emplace_back(COIN, seller);
+    tx.vout.emplace_back(COIN - 1000, change);
+    const CTransaction reviewed(tx);
+    GamePaymentQuote quote;
+
+    const auto build = [&](const CChainParams& chain, const CTransaction& candidate,
+                           const std::vector<CAmount>& inputValues, CAmount maxFee, int64_t expiry) {
+        return BuildRegtestGamePaymentQuote(chain, trade, seller, COIN, change,
+            candidate, inputValues, maxFee, 1000, expiry, quote);
+    };
+    BOOST_CHECK(!build(mainnet, reviewed, {2 * COIN}, 2000, 1100));
+    BOOST_CHECK(!build(regtest, reviewed, {COIN}, 2000, 1100));
+    BOOST_CHECK(!build(regtest, reviewed, {2 * COIN}, 999, 1100));
+    BOOST_CHECK(!build(regtest, reviewed, {2 * COIN}, 2000, 1301));
+    tx.vout[1].scriptPubKey = unrelated;
+    BOOST_CHECK(!build(regtest, CTransaction(tx), {2 * COIN}, 2000, 1100));
+    tx = CMutableTransaction(reviewed);
+    tx.vin.push_back(tx.vin.front());
+    BOOST_CHECK(!build(regtest, CTransaction(tx), {COIN, COIN}, 2000, 1100));
+
+    BOOST_REQUIRE(build(regtest, reviewed, {2 * COIN}, 2000, 1100));
+    BOOST_CHECK_EQUAL(quote.sellerAtoms, COIN);
+    BOOST_CHECK_EQUAL(quote.feeAtoms, 1000);
+    BOOST_CHECK_EQUAL(quote.debitAtoms, COIN + 1000);
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, quote.quoteId, reviewed, 1001));
+    tx = CMutableTransaction(reviewed);
+    CBasicKeyStore signingKeys;
+    BOOST_REQUIRE(signingKeys.AddKey(inputKey));
+    BOOST_REQUIRE(SignSignature(signingKeys, inputScript, tx, 0)); // Offline fixture; no real UTXO or broadcast.
+    const CTransaction approved(tx);
+    BOOST_CHECK(MatchesRegtestGamePaymentApproval(quote, quote.quoteId, CTransaction(tx), 1001));
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, quote.quoteId, CTransaction(tx), 999));
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, quote.quoteId, CTransaction(tx), 1100));
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, uint256S("ff"), CTransaction(tx), 1001));
+    tx.vout.front().scriptPubKey = unrelated;
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, quote.quoteId, CTransaction(tx), 1001));
+    tx.vout.front().scriptPubKey = seller;
+    tx.vout.back().nValue -= 1;
+    BOOST_CHECK(!MatchesRegtestGamePaymentApproval(quote, quote.quoteId, CTransaction(tx), 1001));
+
+    using Result = GamePaymentJournalResult;
+    CWalletDB db("game-quote-test.dat", "cr+");
+    GamePaymentSeal seal;
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(mainnet, trade, quote, quote.quoteId, approved, 1001, seal) == Result::Invalid);
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(regtest, "aa9f93f3-4e95-4410-a041-5bdfec971f64",
+        quote, quote.quoteId, approved, 1001, seal) == Result::Invalid);
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(regtest, trade, quote, quote.quoteId,
+        CTransaction(tx), 1001, seal) == Result::Invalid);
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(regtest, trade, quote, quote.quoteId, approved, 1100, seal) == Result::Invalid);
+    BOOST_REQUIRE(db.SealRegtestGamePaymentApproval(regtest, trade, quote, quote.quoteId, approved, 1001, seal) == Result::Stored);
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(regtest, trade, quote, quote.quoteId,
+        CTransaction(tx), 1100, seal) == Result::Existing);
+    BOOST_CHECK(seal.txid == approved.GetHash());
+    BOOST_REQUIRE(build(regtest, reviewed, {2 * COIN}, 2000, 1101));
+    BOOST_CHECK(db.SealRegtestGamePaymentApproval(regtest, trade, quote, quote.quoteId, approved, 1001, seal) == Result::Conflict);
+    BOOST_CHECK(seal.signedBytes.empty());
 }
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles

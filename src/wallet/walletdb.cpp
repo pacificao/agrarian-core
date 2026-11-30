@@ -9,6 +9,7 @@
 
 #include "base58.h"
 #include "chainparams.h"
+#include "hash.h"
 #include "init.h"
 #include "protocol.h"
 #include "serialize.h"
@@ -81,6 +82,81 @@ bool IsValidSeal(const GamePaymentSeal& record)
 }
 } // namespace
 
+bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& tradeId,
+    const CScript& seller, CAmount sellerAtoms, const CScript& walletChange,
+    const CTransaction& unsignedTx, const std::vector<CAmount>& walletInputValues,
+    CAmount maximumFee, int64_t now, int64_t expiresAt, GamePaymentQuote& out)
+{
+    out = GamePaymentQuote{};
+    constexpr int64_t MAX_QUOTE_LIFETIME = 300;
+    const CAmount moneyLimit = chain.MaxMoneyOut();
+    if (chain.NetworkIDString() != "regtest" || now < 0 || expiresAt <= now ||
+        expiresAt - now > MAX_QUOTE_LIFETIME || sellerAtoms <= 0 || sellerAtoms > moneyLimit ||
+        maximumFee <= 0 || maximumFee > moneyLimit || unsignedTx.vin.empty() ||
+        unsignedTx.vin.size() != walletInputValues.size() || unsignedTx.vout.empty() ||
+        unsignedTx.vout.size() > 2 || unsignedTx.IsCoinBase() || unsignedTx.IsCoinStake() ||
+        unsignedTx.ContainsZerocoins() ||
+        ::GetSerializeSize(unsignedTx, SER_NETWORK, PROTOCOL_VERSION) > MAX_GAME_PAYMENT_BYTES)
+        return false;
+
+    CTxDestination destination;
+    if (!ExtractDestination(seller, destination) || seller != GetScriptForDestination(destination) ||
+        seller == walletChange)
+        return false;
+
+    CAmount inputAtoms = 0;
+    std::set<COutPoint> uniqueInputs;
+    for (size_t i = 0; i < unsignedTx.vin.size(); ++i) {
+        const auto& in = unsignedTx.vin[i];
+        const CAmount value = walletInputValues[i];
+        if (in.prevout.IsNull() || !in.scriptSig.empty() || !uniqueInputs.insert(in.prevout).second ||
+            value <= 0 || value > moneyLimit - inputAtoms)
+            return false;
+        inputAtoms += value;
+    }
+
+    bool sellerFound = false;
+    CAmount changeAtoms = 0;
+    for (const auto& output : unsignedTx.vout) {
+        if (output.nValue <= 0 || output.nValue > moneyLimit) return false;
+        if (output.scriptPubKey == seller && !sellerFound && output.nValue == sellerAtoms) {
+            sellerFound = true;
+        } else if (!walletChange.empty() && output.scriptPubKey == walletChange && changeAtoms == 0) {
+            changeAtoms = output.nValue;
+        } else {
+            return false;
+        }
+    }
+    if (!sellerFound || changeAtoms > inputAtoms || sellerAtoms > inputAtoms - changeAtoms)
+        return false;
+    const CAmount fee = inputAtoms - changeAtoms - sellerAtoms;
+    if (fee <= 0 || fee > maximumFee) return false;
+
+    CHashWriter intent(SER_GETHASH, PROTOCOL_VERSION);
+    intent << std::string("agr-game-pay/1 intent") << chain.NetworkIDString() << chain.HashGenesisBlock()
+        << tradeId << seller << sellerAtoms;
+    const auto intentHash = intent.GetHash();
+    if (!IsGamePaymentId(chain, tradeId, intentHash)) return false;
+
+    const auto templateHash = unsignedTx.GetHash();
+    CHashWriter review(SER_GETHASH, PROTOCOL_VERSION);
+    review << std::string("agr-game-pay/1 quote") << intentHash << templateHash << fee << now << expiresAt;
+    out = {tradeId, intentHash, templateHash, review.GetHash(), sellerAtoms, fee, sellerAtoms + fee, now, expiresAt};
+    return true;
+}
+
+bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
+    const uint256& approvedQuoteId, const CTransaction& signedTx, int64_t now)
+{
+    if (now < quote.issuedAt || now >= quote.expiresAt || approvedQuoteId.IsNull() ||
+        quote.quoteId != approvedQuoteId || !IsTransparentPayment(signedTx) ||
+        ::GetSerializeSize(signedTx, SER_NETWORK, PROTOCOL_VERSION) > MAX_GAME_PAYMENT_BYTES)
+        return false;
+    CMutableTransaction unsignedTx(signedTx);
+    for (auto& in : unsignedTx.vin) in.scriptSig.clear();
+    return unsignedTx.GetHash() == quote.templateHash;
+}
+
 GamePaymentJournalResult CWalletDB::ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
     const uint256& intentHash, GamePaymentSeal& out)
 {
@@ -121,6 +197,28 @@ GamePaymentJournalResult CWalletDB::SealGamePayment(const CChainParams& chain, c
     if (!TxnCommit(DB_TXN_SYNC)) return GamePaymentJournalResult::StorageError;
     out = std::move(record);
     return GamePaymentJournalResult::Stored;
+}
+
+GamePaymentJournalResult CWalletDB::SealRegtestGamePaymentApproval(const CChainParams& chain,
+    const std::string& tradeId, const GamePaymentQuote& quote, const uint256& approvedQuoteId,
+    const CTransaction& signedTx, int64_t now, GamePaymentSeal& out)
+{
+    using Result = GamePaymentJournalResult;
+    out = GamePaymentSeal{};
+    if (chain.NetworkIDString() != "regtest" || quote.tradeId != tradeId ||
+        approvedQuoteId.IsNull() || quote.quoteId != approvedQuoteId)
+        return Result::Invalid;
+    const auto checkRecoveredQuote = [&](Result result) {
+        if (result == Result::Existing && out.quoteId != approvedQuoteId) {
+            out = GamePaymentSeal{};
+            return Result::Conflict;
+        }
+        return result;
+    };
+    const auto prior = ReadGamePayment(chain, tradeId, quote.intentHash, out);
+    if (prior != Result::Missing) return checkRecoveredQuote(prior);
+    if (!MatchesRegtestGamePaymentApproval(quote, approvedQuoteId, signedTx, now)) return Result::Invalid;
+    return checkRecoveredQuote(SealGamePayment(chain, tradeId, quote.intentHash, approvedQuoteId, signedTx, out));
 }
 
 //
