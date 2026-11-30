@@ -11,6 +11,10 @@ enable legacy cookie RPC as a game fallback.
 
 ## Setup and trust boundary
 
+- Keep Agrarian Core a standalone desktop wallet. Pairing is opt-in and is
+  never needed for ordinary use. The game owns the storefront, trade workflow,
+  balance display, and settlement, not the wallet. Core owns keys, transaction
+  policy, signing and broadcast. The connection is local to the player's PC.
 - Discover a running, supported Windows or Linux Qt wallet via a versioned local IPC
   endpoint, independent of the install folder. If absent, offer to launch a
   verified installed executable or direct the player to the official release.
@@ -144,6 +148,26 @@ releases reservations; after sealing it cannot undo the transfer. A successful
 | `QUOTE_EXPIRED`, `QUOTE_CHANGED` | Get a fresh quote for the same intent and show all terms again. |
 | `CANCELLED` | No signed payment; stop the current approval. |
 | `TRADE_CONFLICT`, `ALREADY_SEALED`, `STORAGE_UNCERTAIN` | Stop and reconcile; never create a replacement UUID to retry. |
+
+### Read the wallet balance
+
+`balance` is read-only, available only on an authenticated, non-revoked local
+session, and requires no passphrase or prompt. It takes no wallet selector;
+Core uses the wallet and network bound to that session. The desktop GUI and game
+show the same wallet balance; the game can also explain why less is currently
+available for a purchase. Never forward wallet balances to the game server.
+
+```json
+{"id":"balance-1","method":"balance","params":{}}
+{"id":"balance-1","result":{"wallet_id":"local-wallet-01","network":"regtest","wallet_balance_atoms":"200000000","game_available_atoms":"150000000"}}
+```
+
+Both values are integer base-unit strings. `wallet_balance_atoms` uses the
+desktop GUI's normal base balance. `game_available_atoms` counts confirmed,
+mature, unspent single-key outputs eligible for the game flow, excluding locked
+funds. It is before fees and does not guarantee a quote will succeed. When the
+wallet is unavailable or pairing is revoked, show the balance as unavailable,
+not zero. Keep balance refresh local and avoid polling while the UI is hidden.
 
 ### Seller receiving address and proof
 

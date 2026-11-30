@@ -82,6 +82,11 @@ struct GameReceiveProof {
     std::string compactSignature;
 };
 
+struct GameWalletBalance {
+    CAmount walletAtoms{0};
+    CAmount gameAvailableAtoms{0};
+};
+
 /** (client) version numbers for particular wallet features */
 enum WalletFeature {
     FEATURE_BASE = 10500, // the earliest version new wallets supports (only useful for getinfo's clientversion output)
@@ -526,6 +531,8 @@ public:
     // Caller must have obtained wallet-owned consent for this exact challenge.
     GameReceiveResult GetRegtestGameReceiveProof(const std::string& tradeId,
         const std::string& challenge, GameReceiveProof& out, const SecureString* passphrase = nullptr);
+    // The broker must authenticate the wallet scope; reading never unlocks it.
+    bool GetRegtestGameWalletBalance(GameWalletBalance& out) const;
 
 private:
     // The passphrase is obtained by Core-owned UI only. No long-lived unlock.

@@ -89,7 +89,7 @@ bool ParseRequest(const std::string& payload, Request& out)
     const auto& method = obj["method"].getValStr();
     const auto& params = obj["params"];
     bool valid = false;
-    if (method == "discover") valid = ExactKeys(params, {});
+    if (method == "discover" || method == "balance") valid = ExactKeys(params, {});
     else if (method == "pair") valid = ExactKeys(params, {"wallet_id"});
     else if (method == "session_challenge") valid = ExactKeys(params, {"pairing_id", "client_nonce"});
     else if (method == "open_session") valid = ExactKeys(params, {"pairing_id", "client_proof"});
@@ -217,13 +217,14 @@ DispatchResult PairingRegistry::Authorize(const LocalSession& session, const Req
 {
     out = WalletScope{};
     const bool explicitScope = request.method == "prepare" || request.method == "receive";
-    if (!explicitScope && request.method != "approve" && request.method != "status" && request.method != "cancel")
+    if (!explicitScope && request.method != "approve" && request.method != "status" &&
+        request.method != "cancel" && request.method != "balance")
         return DispatchResult::Invalid;
     if (session.authenticatedId.empty()) return DispatchResult::PairingRequired;
     const auto it = records.find(session.authenticatedId);
     if (it == records.end()) return DispatchResult::PairingRevoked;
     const auto& scope = it->second.scope;
-    // `approve`, `cancel`, and `status` carry no client-selected wallet or
+    // `approve`, `cancel`, `status`, and `balance` carry no client-selected wallet or
     // network. Always use the wallet bound to this connection.
     if (explicitScope) {
         const auto param = [&](const std::string& key) {

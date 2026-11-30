@@ -2611,6 +2611,28 @@ bool CWallet::AddAccountingEntry(const CAccountingEntry& acentry, CWalletDB & pw
 }
 
 namespace {
+bool GetGamePaymentOutputValue(const CWallet& wallet, const COutPoint& prev, CAmount& value)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(wallet.cs_wallet);
+    const auto* parent = wallet.GetWalletTx(prev.hash);
+    if (!pcoinsTip || !parent || prev.n >= parent->vout.size() || parent->GetDepthInMainChain(false) < 1 ||
+        parent->GetBlocksToMaturity() > 0 || wallet.IsSpent(prev.hash, prev.n) ||
+        wallet.IsLockedCoin(prev.hash, prev.n)) return false;
+    const auto& output = parent->vout[prev.n];
+    CTxDestination destination;
+    if (output.nValue <= 0 || wallet.IsMine(output) != ISMINE_SPENDABLE ||
+        !ExtractDestination(output.scriptPubKey, destination) || !boost::get<CKeyID>(&destination)) return false;
+
+    CCoins coins;
+    if (!pcoinsTip->GetCoins(prev.hash, coins)) return false;
+    mempool.pruneSpent(prev.hash, coins);
+    if (!coins.IsAvailable(prev.n) || coins.vout[prev.n].nValue != output.nValue ||
+        coins.vout[prev.n].scriptPubKey != output.scriptPubKey) return false;
+    value = output.nValue;
+    return true;
+}
+
 bool GetGamePaymentFunding(const CWallet& wallet, const CTransaction& tx, const CScript& change,
     std::vector<CAmount>& values)
 {
@@ -2619,22 +2641,34 @@ bool GetGamePaymentFunding(const CWallet& wallet, const CTransaction& tx, const 
     if (!pcoinsTip || (!change.empty() && ::IsMine(wallet, change) != ISMINE_SPENDABLE))
         return false;
     for (const auto& input : tx.vin) {
-        const auto& prev = input.prevout;
-        const auto* parent = wallet.GetWalletTx(prev.hash);
-        if (!parent || prev.n >= parent->vout.size() || parent->GetDepthInMainChain(false) < 1 ||
-            parent->GetBlocksToMaturity() > 0 || wallet.IsSpent(prev.hash, prev.n) ||
-            wallet.IsLockedCoin(prev.hash, prev.n) || wallet.IsMine(parent->vout[prev.n]) != ISMINE_SPENDABLE)
-            return false;
-
-        CCoins coins;
-        if (!pcoinsTip->GetCoins(prev.hash, coins)) return false;
-        mempool.pruneSpent(prev.hash, coins);
-        if (!coins.IsAvailable(prev.n) || coins.vout[prev.n] != parent->vout[prev.n]) return false;
-        values.push_back(coins.vout[prev.n].nValue);
+        CAmount value = 0;
+        if (!GetGamePaymentOutputValue(wallet, input.prevout, value)) return false;
+        values.push_back(value);
     }
     return true;
 }
 } // namespace
+
+bool CWallet::GetRegtestGameWalletBalance(GameWalletBalance& out) const
+{
+    LOCK2(cs_main, cs_wallet);
+    out = GameWalletBalance{};
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked || !pcoinsTip) return false;
+    std::vector<COutput> candidates;
+    AvailableCoins(candidates, true);
+    CAmount available = 0;
+    for (const auto& candidate : candidates) {
+        CAmount amount = 0;
+        if (!candidate.fSpendable || candidate.nDepth < 1 ||
+            !GetGamePaymentOutputValue(*this, COutPoint(candidate.tx->GetHash(), candidate.i), amount)) continue;
+        if (amount > Params().MaxMoneyOut() - available) return false;
+        available += amount;
+    }
+    const CAmount balance = GetBalance(); // Same base balance as the normal desktop GUI.
+    if (!MoneyRange(balance)) return false;
+    out = {balance, available};
+    return true;
+}
 
 bool CWallet::PrepareRegtestGamePayment(const std::string& tradeId, const CScript& seller, CAmount amount,
     const CScript& change, const CTransaction& unsignedTx, int64_t expiresAt, GamePaymentQuote& out)

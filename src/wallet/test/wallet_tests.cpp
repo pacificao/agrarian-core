@@ -114,7 +114,9 @@ BOOST_AUTO_TEST_CASE(game_payment_pairing_scope_and_revocation)
     LocalSession socket, secondSocket;
     Request request;
     WalletScope route;
-    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"status","params":{"trade_id":"trade"}})", request));
+    BOOST_CHECK(!ParseRequest(R"({"id":"a","method":"balance","params":{"wallet_id":"seller-b"}})", request));
+    BOOST_REQUIRE(ParseRequest(R"({"id":"a","method":"balance","params":{}})", request));
+    BOOST_CHECK(!IsUnauthenticatedMethod(request.method));
     BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::PairingRequired);
     BOOST_CHECK(route.walletId.empty());
 
@@ -142,7 +144,9 @@ BOOST_AUTO_TEST_CASE(game_payment_pairing_scope_and_revocation)
     BOOST_REQUIRE(registry.Begin(pending, grant.id, nonce, now, challenge));
     BOOST_REQUIRE(MakeSessionProof(grant.secret, false, grant.id, nonce, challenge.serverNonce, proof));
     BOOST_CHECK(registry.Revoke(grant.id));
+    BOOST_REQUIRE(ParseRequest(R"({"id":"b","method":"balance","params":{}})", request));
     BOOST_CHECK(registry.Authorize(socket, request, route) == DispatchResult::PairingRevoked);
+    BOOST_CHECK(route.walletId.empty());
     BOOST_CHECK(!registry.Authenticate(pending, grant.id, HexStr(proof), now));
     LocalSession afterRevoke;
     BOOST_CHECK(!registry.Begin(afterRevoke, grant.id, nonce, now, challenge));
@@ -345,6 +349,11 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     const auto fundingId = knownFunding.GetHash();
     spending.mapWallet.emplace(fundingId, knownFunding);
     pcoinsTip->ModifyCoins(fundingId)->FromTx(knownFunding, chainActive.Height());
+    GameWalletBalance balance;
+    BOOST_REQUIRE(spending.GetRegtestGameWalletBalance(balance));
+    BOOST_CHECK_EQUAL(balance.walletAtoms, spending.GetBalance());
+    BOOST_CHECK_EQUAL(balance.gameAvailableAtoms, 2 * COIN);
+    BOOST_CHECK(spending.IsLocked());
 
     CMutableTransaction proposed;
     proposed.vin.emplace_back(fundingId, 0);
@@ -361,6 +370,9 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     GamePaymentSeal seal;
     auto outpoint = proposed.vin.front().prevout;
     spending.LockCoin(outpoint);
+    BOOST_REQUIRE(spending.GetRegtestGameWalletBalance(balance));
+    BOOST_CHECK_EQUAL(balance.walletAtoms, 2 * COIN);
+    BOOST_CHECK_EQUAL(balance.gameAvailableAtoms, 0);
     BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal, &passphrase) == Result::Invalid);
     spending.UnlockCoin(outpoint);
     BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal) == Result::WalletLocked);
@@ -384,6 +396,8 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_REQUIRE(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::Broadcast);
     BOOST_CHECK(submitted == txid);
     BOOST_CHECK(mempool.exists(txid));
+    BOOST_REQUIRE(spending.GetRegtestGameWalletBalance(balance));
+    BOOST_CHECK_EQUAL(balance.gameAvailableAtoms, 0);
     const auto mempoolSize = mempool.size();
     BOOST_CHECK(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::Broadcast);
     BOOST_CHECK(submitted == txid);
