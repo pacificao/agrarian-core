@@ -2682,6 +2682,126 @@ bool CWallet::PrepareRegtestGamePayment(const std::string& tradeId, const CScrip
             maxTxFee, GetTime(), expiresAt, out);
 }
 
+GamePaymentJournalResult CWallet::DraftRegtestGamePayment(const std::string& tradeId, const CScript& seller,
+    CAmount amount, GamePaymentDraft& out)
+{
+    using Result = GamePaymentJournalResult;
+    LOCK2(cs_main, cs_wallet);
+    out = GamePaymentDraft{};
+    const auto& chain = Params();
+    const auto intent = GetGamePaymentIntent(chain, tradeId, seller, amount);
+    CTxDestination recipient;
+    if (chain.NetworkIDString() != "regtest" || !fFileBacked || !pcoinsTip || intent.IsNull() ||
+        !ExtractDestination(seller, recipient) || GetScriptForDestination(recipient) != seller ||
+        CTxOut(amount, seller).IsDust(::minRelayTxFee)) return Result::Invalid;
+
+    try {
+        CWalletDB db(strWalletFile);
+        GamePaymentSeal existing;
+        const auto prior = db.ReadGamePayment(chain, tradeId, intent, existing);
+        if (prior != Result::Missing) return prior;
+
+        std::vector<COutput> candidates;
+        AvailableCoins(candidates, true);
+        std::sort(candidates.begin(), candidates.end(), [](const COutput& a, const COutput& b) {
+            if (a.Value() != b.Value()) return a.Value() > b.Value();
+            return COutPoint(a.tx->GetHash(), a.i) < COutPoint(b.tx->GetHash(), b.i);
+        });
+        CMutableTransaction proposal;
+        proposal.vout.emplace_back(amount, seller);
+        const CScript changeTemplate = GetScriptForDestination(CKeyID{});
+        std::vector<CAmount> values;
+        CAmount total = 0;
+        bool enough = false;
+        bool includeChange = false;
+        CAmount changeValue = 0;
+        constexpr size_t MAX_INPUTS = 64;
+        // A P2PKH input with a 73-byte signature and a 65-byte uncompressed
+        // public key needs at most 140 bytes of scriptSig including pushes.
+        for (const auto& coin : candidates) {
+            if (values.size() >= MAX_INPUTS) break;
+            const COutPoint prev(coin.tx->GetHash(), coin.i);
+            CAmount value = 0;
+            if (!coin.fSpendable || !GetGamePaymentOutputValue(*this, prev, value)) continue;
+            if (value > chain.MaxMoneyOut() - total) return Result::Invalid;
+            total += value;
+            values.push_back(value);
+            proposal.vin.emplace_back(prev);
+            proposal.vin.back().scriptSig.resize(140, OP_0);
+            if (total <= amount) continue;
+
+            auto feeFor = [&](const CMutableTransaction& estimate) {
+                const auto bytes = ::GetSerializeSize(estimate, SER_NETWORK, PROTOCOL_VERSION);
+                return std::max(GetMinimumFee(bytes, nTxConfirmTarget, mempool), ::minRelayTxFee.GetFee(bytes));
+            };
+            const CAmount remainder = total - amount;
+            proposal.vout.emplace_back(1, changeTemplate);
+            const CAmount withChange = feeFor(proposal);
+            proposal.vout.pop_back();
+            if (withChange > 0 && withChange <= maxTxFee && remainder > withChange &&
+                !CTxOut(remainder - withChange, changeTemplate).IsDust(::minRelayTxFee)) {
+                enough = includeChange = true;
+                changeValue = remainder - withChange;
+                break;
+            }
+            const CAmount noChange = feeFor(proposal);
+            if (noChange > 0 && remainder >= noChange && remainder <= maxTxFee) {
+                enough = true;
+                break;
+            }
+        }
+        if (!enough) return Result::InsufficientFunds;
+        for (auto& input : proposal.vin) input.scriptSig.clear();
+
+        GamePaymentDraft draft;
+        draft.seller = seller;
+        if (includeChange) {
+            draft.reservedChange = std::make_unique<CReserveKey>(this);
+            CPubKey key;
+            if (!draft.reservedChange->GetReservedKey(key)) return Result::WalletLocked;
+            draft.change = GetScriptForDestination(key.GetID());
+            if (draft.change == seller) return Result::Invalid;
+            proposal.vout.emplace_back(changeValue, draft.change);
+        }
+        draft.unsignedTx = CTransaction(proposal);
+        const int64_t now = GetTime();
+        if (!BuildRegtestGamePaymentQuote(chain, tradeId, seller, amount, draft.change, draft.unsignedTx,
+                values, maxTxFee, now, now + 120, draft.quote)) return Result::Invalid;
+        const auto pinned = db.PinGamePaymentIntent(chain, tradeId, intent);
+        if (pinned != Result::Stored && pinned != Result::Existing) return pinned;
+        out = std::move(draft);
+        return Result::Stored;
+    } catch (const std::exception&) {
+        return Result::StorageError;
+    }
+}
+
+GamePaymentJournalResult CWallet::ReadRegtestGamePaymentRecord(const std::string& tradeId, GamePaymentSeal& out)
+{
+    LOCK2(cs_main, cs_wallet);
+    out = GamePaymentSeal{};
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return GamePaymentJournalResult::Invalid;
+    try {
+        return CWalletDB(strWalletFile).ReadGamePaymentRecord(Params(), tradeId, out);
+    } catch (const std::exception&) {
+        return GamePaymentJournalResult::StorageError;
+    }
+}
+
+GamePaymentRelayResult CWallet::InspectRegtestGamePayment(const uint256& txid) const
+{
+    LOCK(cs_main);
+    if (Params().NetworkIDString() != "regtest" || txid.IsNull() || !pcoinsTip)
+        return GamePaymentRelayResult::Unavailable;
+    CTransaction observed;
+    uint256 blockHash;
+    if (GetTransaction(txid, observed, blockHash, true) && !blockHash.IsNull()) {
+        const auto block = mapBlockIndex.find(blockHash);
+        if (block != mapBlockIndex.end() && chainActive.Contains(block->second)) return GamePaymentRelayResult::Confirmed;
+    }
+    return mempool.exists(txid) ? GamePaymentRelayResult::Broadcast : GamePaymentRelayResult::BroadcastUnknown;
+}
+
 bool CWallet::CopyGameSigningKeys(const std::set<CKeyID>& ids, const SecureString& passphrase,
     CBasicKeyStore& signingKeys) const
 {
@@ -2712,7 +2832,7 @@ bool CWallet::CopyGameSigningKeys(const std::set<CKeyID>& ids, const SecureStrin
 
 GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
     const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
-    const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase)
+    const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase, CReserveKey* reservedChange)
 {
     using Result = GamePaymentJournalResult;
     LOCK2(cs_main, cs_wallet);
@@ -2766,6 +2886,7 @@ GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymen
     if (size >= MAX_STANDARD_TX_SIZE || expected.feeAtoms < ::minRelayTxFee.GetFee(size) ||
         expected.feeAtoms < GetMinimumFee(size, nTxConfirmTarget, mempool))
         return Result::Invalid;
+    if (reservedChange && !reservedChange->KeepRegtestGameKey(change)) return Result::StorageError;
 
     return db.SealRegtestGamePaymentApproval(Params(), quote.tradeId, expected, approvedQuoteId,
         signedTx, GetTime(), out);
@@ -3295,6 +3416,23 @@ void CReserveKey::KeepKey()
         pwallet->KeepKey(nIndex);
     nIndex = -1;
     vchPubKey = CPubKey();
+}
+
+bool CReserveKey::KeepRegtestGameKey(const CScript& expectedChange)
+{
+    AssertLockHeld(pwallet->cs_wallet);
+    if (Params().NetworkIDString() != "regtest" || nIndex < 0 || !vchPubKey.IsValid() ||
+        expectedChange != GetScriptForDestination(vchPubKey.GetID())) return false;
+    const int64_t index = nIndex;
+    nIndex = -1; // Do not recycle this reservation if the disk result is uncertain.
+    CWalletDB db(pwallet->strWalletFile);
+    if (!db.TxnBegin()) return false;
+    CKeyPool saved;
+    if (!db.ReadPool(index, saved) || saved.vchPubKey != vchPubKey || !db.ErasePool(index)) {
+        db.TxnAbort();
+        return false;
+    }
+    return db.TxnCommit(DB_TXN_SYNC);
 }
 
 void CReserveKey::ReturnKey()

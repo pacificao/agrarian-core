@@ -8,8 +8,10 @@ includes a shared frame decoder, strict request parser, single-use session
 challenge, and in-memory regtest pairing registry with wallet/network scope
 checks and revocation. On regtest only, launch the development Qt wallet with
 `-gamepayregtest=1` to start the local broker. It routes discovery, temporary
-pairing, authenticated balance and seller proof; buyer operations return
-`UNSUPPORTED_OPERATION`. Quit Core to discard the current in-memory pairings.
+pairing, authenticated balance, seller proof, and the buyer quote, approval,
+cancel and recovery operations. Quit Core to discard the in-memory pairings;
+restart and re-pair, then use the same trade UUID and original quote ID to
+recover a signed transaction without authorizing a new one.
 No listener is started by default or on mainnet. Do not enable legacy cookie
 RPC as a game fallback.
 
@@ -148,8 +150,12 @@ integer base units (8 decimals per AGR), never JSON floating-point values.
 `prepare` returns `review_required` or an already-sealed status, never a new
 quote for a sealed UUID. `approve` takes the quote ID only; a replacement quote
 requires a fresh review. Cancellation before signing returns `cancelled` and
-releases reservations; after sealing it cannot undo the transfer. A successful
-`broadcast` means Core observed submission/acceptance, not game settlement.
+releases the reserved change key; after sealing it cannot undo the transfer.
+There is one pending review per wallet. A second trade gets `REVIEW_BUSY`.
+Inputs are checked again at approval; a normal wallet spend can invalidate a
+quote but never silently change its inputs or its fee. A successful `broadcast`
+means Core observed submission/acceptance, not game settlement. The local
+`confirmed` status also does not substitute for server-side verification.
 
 | Error | Game action |
 | --- | --- |
@@ -157,6 +163,7 @@ releases reservations; after sealing it cannot undo the transfer. A successful
 | `WRONG_NETWORK`, `INVALID_ADDRESS`, `INVALID_AMOUNT`, `INSUFFICIENT_FUNDS` | Stop before approval and show the specific problem. |
 | `WALLET_LOCKED`, `AUTH_FAILED` | Let Core own any new unlock prompt; do not request a passphrase from the game. |
 | `QUOTE_EXPIRED`, `QUOTE_CHANGED` | Get a fresh quote for the same intent and show all terms again. |
+| `REVIEW_BUSY` | Finish or cancel the active quote first. |
 | `CANCELLED` | No signed payment; stop the current approval. |
 | `TRADE_CONFLICT`, `ALREADY_SEALED`, `STORAGE_UNCERTAIN` | Stop and reconcile; never create a replacement UUID to retry. |
 
@@ -292,10 +299,10 @@ key without unlocking the wallet. New trades require an available pre-generated
 keypool entry if the wallet is locked. Core itself has no backend challenge
 store and does not consume server nonces.
 
-Not yet implemented: Windows and Linux packaged-game testing, pairing
-revocation UI and OS-protected persistent pairings, buyer approval UI, wallet
-coin selection and change reservation, and game-side status and settlement.
-The opt-in Qt broker is a regtest development endpoint, not a release build.
+Still required for production: Windows and Linux packaged-game testing,
+pairing revocation UI and OS-protected persistent pairings, and independent
+game-side settlement. The opt-in Qt broker is regtest-only and is not a
+mainnet payment interface.
 The game-payment release requires a packaged Qt wallet and native game client
 on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
 Linux targets and check the approval prompt on Wayland and X11. Run a fresh

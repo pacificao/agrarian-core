@@ -418,7 +418,7 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     seller.MakeNewKey(true);
     changeKey.MakeNewKey(true);
     const SecureString passphrase("regtest buyer fixture only"), wrong("wrong fixture password");
-    WriteGameEncryptedFixture(storage, passphrase, {buyer, changeKey}, {});
+    WriteGameEncryptedFixture(storage, passphrase, {buyer}, {changeKey});
     bool firstRun = false;
     BOOST_REQUIRE(spending.LoadWallet(firstRun) == DB_LOAD_OK);
     BOOST_REQUIRE(spending.IsLocked());
@@ -443,20 +443,24 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_CHECK_EQUAL(balance.gameAvailableAtoms, 2 * COIN);
     BOOST_CHECK(spending.IsLocked());
 
-    CMutableTransaction proposed;
-    proposed.vin.emplace_back(fundingId, 0);
-    proposed.vout.emplace_back(COIN, sellerScript);
-    proposed.vout.emplace_back(COIN - 10000, change);
-    const CTransaction unsignedTx(proposed);
-    const std::string trade = "112d3965-1b44-4d7b-b49c-ae3dae10bd8c";
-    GamePaymentQuote quote;
-    BOOST_CHECK(!spending.PrepareRegtestGamePayment(trade, sellerScript, COIN, sellerScript, unsignedTx, GetTime() + 60, quote));
-    BOOST_REQUIRE(spending.PrepareRegtestGamePayment(trade, sellerScript, COIN, change, unsignedTx, GetTime() + 60, quote));
-    BOOST_CHECK_EQUAL(quote.feeAtoms, 10000);
-
     using Result = GamePaymentJournalResult;
+    const std::string trade = "112d3965-1b44-4d7b-b49c-ae3dae10bd8c";
+    GamePaymentDraft draft;
+    BOOST_CHECK(spending.DraftRegtestGamePayment(trade, sellerScript, 3 * COIN, draft) == Result::InsufficientFunds);
+    BOOST_REQUIRE(spending.DraftRegtestGamePayment(trade, sellerScript, COIN, draft) == Result::Stored);
+    BOOST_REQUIRE(draft.reservedChange);
+    BOOST_CHECK(draft.change == change);
+    draft = GamePaymentDraft{}; // Cancel: release the change key but keep the intent pinned.
+    BOOST_CHECK(spending.DraftRegtestGamePayment(trade, sellerScript, COIN + 1, draft) == Result::Conflict);
+    BOOST_REQUIRE(spending.DraftRegtestGamePayment(trade, sellerScript, COIN, draft) == Result::Stored);
+    BOOST_REQUIRE(draft.reservedChange);
+    const auto& quote = draft.quote;
+    const auto& unsignedTx = draft.unsignedTx;
+    BOOST_CHECK(quote.feeAtoms > 0);
+    BOOST_CHECK_EQUAL(quote.debitAtoms, COIN + quote.feeAtoms);
+
     GamePaymentSeal seal;
-    auto outpoint = proposed.vin.front().prevout;
+    auto outpoint = unsignedTx.vin.front().prevout;
     spending.LockCoin(outpoint);
     BOOST_REQUIRE(spending.GetRegtestGameWalletBalance(balance));
     BOOST_CHECK_EQUAL(balance.walletAtoms, 2 * COIN);
@@ -468,13 +472,21 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_CHECK(spending.IsLocked());
     BOOST_CHECK(seal.txid.IsNull());
 
+    CMutableTransaction proposed(unsignedTx);
     proposed.vout.front().nValue -= 1;
     BOOST_CHECK(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, CTransaction(proposed), seal, &passphrase) == Result::Invalid);
-    BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change, unsignedTx, seal, &passphrase) == Result::Stored);
+    CKeyPool poolEntry;
+    BOOST_CHECK(storage.ReadPool(1, poolEntry));
+    BOOST_REQUIRE(spending.SignAndSealRegtestGamePayment(quote, quote.quoteId, sellerScript, change,
+        unsignedTx, seal, &passphrase, draft.reservedChange.get()) == Result::Stored);
+    BOOST_CHECK(!storage.ReadPool(1, poolEntry));
     CKey stillLocked;
     BOOST_CHECK(spending.IsLocked());
     BOOST_CHECK(!spending.GetKey(buyer.GetPubKey().GetID(), stillLocked));
     const auto txid = seal.txid;
+    BOOST_REQUIRE(spending.ReadRegtestGamePaymentRecord(trade, seal) == Result::Existing);
+    BOOST_CHECK(seal.txid == txid);
+    BOOST_CHECK(spending.InspectRegtestGamePayment(txid) == GamePaymentRelayResult::BroadcastUnknown);
     BOOST_CHECK(!mempool.exists(txid)); // The wallet adapter never broadcasts.
     using RelayResult = GamePaymentRelayResult;
     uint256 submitted;
@@ -484,6 +496,7 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_REQUIRE(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::Broadcast);
     BOOST_CHECK(submitted == txid);
     BOOST_CHECK(mempool.exists(txid));
+    BOOST_CHECK(spending.InspectRegtestGamePayment(txid) == RelayResult::Broadcast);
     BOOST_REQUIRE(spending.GetRegtestGameWalletBalance(balance));
     BOOST_CHECK_EQUAL(balance.gameAvailableAtoms, 0);
     const auto mempoolSize = mempool.size();

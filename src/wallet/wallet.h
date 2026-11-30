@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <stdint.h>
@@ -73,6 +74,7 @@ class COutput;
 class CReserveKey;
 class CScript;
 class CWalletTx;
+struct GamePaymentDraft;
 
 enum class GamePaymentRelayResult { Unavailable, Invalid, StorageError, BroadcastUnknown, Broadcast, Confirmed };
 enum class GameReceiveResult { Ready, Unavailable, Invalid, WalletLocked, AuthFailed, StorageError };
@@ -521,9 +523,14 @@ public:
     // the wallet owns input values and change. These calls never relay.
     bool PrepareRegtestGamePayment(const std::string& tradeId, const CScript& seller, CAmount amount,
         const CScript& change, const CTransaction& unsignedTx, int64_t expiresAt, GamePaymentQuote& out);
+    GamePaymentJournalResult DraftRegtestGamePayment(const std::string& tradeId, const CScript& seller,
+        CAmount amount, GamePaymentDraft& out);
+    GamePaymentJournalResult ReadRegtestGamePaymentRecord(const std::string& tradeId, GamePaymentSeal& out);
+    GamePaymentRelayResult InspectRegtestGamePayment(const uint256& txid) const;
     GamePaymentJournalResult SignAndSealRegtestGamePayment(const GamePaymentQuote& quote,
         const uint256& approvedQuoteId, const CScript& seller, const CScript& change,
-        const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase = nullptr);
+        const CTransaction& unsignedTx, GamePaymentSeal& out, const SecureString* passphrase = nullptr,
+        CReserveKey* reservedChange = nullptr);
     // Does not sign or accept transaction bytes from the caller. Only the
     // previously sealed transaction for this exact approval may be submitted.
     GamePaymentRelayResult RelaySealedRegtestGamePayment(const std::string& tradeId,
@@ -735,8 +742,16 @@ public:
     void ReturnKey();
     bool GetReservedKey(CPubKey& pubkey);
     void KeepKey();
+    bool KeepRegtestGameKey(const CScript& expectedChange);
 };
 
+struct GamePaymentDraft {
+    GamePaymentQuote quote;
+    CTransaction unsignedTx;
+    CScript seller;
+    CScript change;
+    std::unique_ptr<CReserveKey> reservedChange;
+};
 
 typedef std::map<std::string, std::string> mapValue_t;
 

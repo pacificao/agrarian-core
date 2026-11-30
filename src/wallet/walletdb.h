@@ -53,6 +53,8 @@ bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& 
 
 bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
     const uint256& approvedQuoteId, const CTransaction& signedTx, int64_t now);
+uint256 GetGamePaymentIntent(const CChainParams& chain, const std::string& tradeId,
+    const CScript& seller, CAmount sellerAtoms);
 
 // Internal recovery evidence. Never expose signedBytes over the game interface.
 struct GamePaymentSeal {
@@ -72,7 +74,7 @@ struct GamePaymentSeal {
     }
 };
 
-enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError, WalletLocked, AuthFailed };
+enum class GamePaymentJournalResult { Stored, Existing, Missing, Conflict, Invalid, StorageError, WalletLocked, AuthFailed, InsufficientFunds };
 class CWallet;
 class CWalletTx;
 class CDeterministicMint;
@@ -143,6 +145,10 @@ public:
     bool EraseTx(uint256 hash);
 
     // Scope is the current wallet file, network ID and genesis, not the pairing/session.
+    GamePaymentJournalResult ReadGamePaymentRecord(const CChainParams& chain, const std::string& tradeId,
+        GamePaymentSeal& out);
+    GamePaymentJournalResult PinGamePaymentIntent(const CChainParams& chain, const std::string& tradeId,
+        const uint256& intentHash);
     GamePaymentJournalResult ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
         const uint256& intentHash, GamePaymentSeal& out);
     GamePaymentJournalResult SealGamePayment(const CChainParams& chain, const std::string& tradeId,

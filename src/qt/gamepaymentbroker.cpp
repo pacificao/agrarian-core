@@ -3,12 +3,14 @@
 
 #include "chainparams.h"
 #include "support/cleanse.h"
+#include "utilmoneystr.h"
 #include "utilstrencodings.h"
 #include "wallet/gamepaymentprotocol.h"
 #include "wallet/gamepaymentwinpipe.h"
 #include "wallet/wallet.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -58,14 +60,8 @@ UniValue Success(const UniValue& result)
     return reply;
 }
 
-bool ApproveSeller(CWallet& wallet, const std::string& tradeId, SecureString& passphrase)
+bool PromptForApproval(CWallet& wallet, const QString& title, const QString& summary, SecureString& passphrase)
 {
-    // Validates display text before it reaches a Qt label. The wallet adapter
-    // separately validates the UUID before reading any records or signing.
-    if (tradeId.size() != 36 || tradeId.find_first_not_of("0123456789abcdef-") != std::string::npos) return false;
-    const auto title = QObject::tr("Approve a game receiving address");
-    const auto summary = QObject::tr("Allow this local game to request proof of a receiving address on regtest?\n\nTrade: %1\nNo funds will be sent.")
-        .arg(QString::fromStdString(tradeId));
     auto* parent = QApplication::activeWindow();
     if (!wallet.IsCrypted()) {
         return QMessageBox::question(parent, title, summary, QMessageBox::Yes | QMessageBox::Cancel,
@@ -82,6 +78,37 @@ bool ApproveSeller(CWallet& wallet, const std::string& tradeId, SecureString& pa
     input.fill(QChar(0));
     return approved;
 }
+
+bool ApproveSeller(CWallet& wallet, const std::string& tradeId, SecureString& passphrase)
+{
+    // The wallet separately validates the UUID before reading or signing.
+    if (tradeId.size() != 36 || tradeId.find_first_not_of("0123456789abcdef-") != std::string::npos) return false;
+    return PromptForApproval(wallet, QObject::tr("Approve a game receiving address"),
+        QObject::tr("Allow this local game to request proof of a receiving address on regtest?\n\nTrade: %1\nNo funds will be sent.")
+            .arg(QString::fromStdString(tradeId)), passphrase);
+}
+
+bool ParseGameAmount(const std::string& text, CAmount& amount)
+{
+    amount = 0;
+    if (text.empty() || text.front() == '0') return false;
+    const CAmount limit = Params().MaxMoneyOut();
+    for (const char digit : text) {
+        if (digit < '0' || digit > '9' || amount > (limit - (digit - '0')) / 10) return false;
+        amount = amount * 10 + digit - '0';
+    }
+    return amount > 0;
+}
+
+UniValue PaymentStatus(const std::string& trade, const uint256& txid, GamePaymentRelayResult state)
+{
+    UniValue result(UniValue::VOBJ);
+    result.pushKV("trade_id", trade);
+    result.pushKV("txid", txid.GetHex());
+    result.pushKV("status", state == GamePaymentRelayResult::Confirmed ? "confirmed" :
+        state == GamePaymentRelayResult::Broadcast ? "broadcast" : "broadcast_unknown");
+    return Success(result);
+}
 } // namespace
 
 struct GamePaymentBroker::State {
@@ -90,6 +117,8 @@ struct GamePaymentBroker::State {
     gamepay::PairingRegistry pairs;
     std::unique_ptr<gamepay::LocalSession> session;
     gamepay::FrameDecoder decoder;
+    std::unique_ptr<GamePaymentDraft> draft;
+    std::string draftAddress;
     std::array<unsigned char, 4096> input{};
     std::vector<unsigned char> reply;
     size_t written{0};
@@ -177,6 +206,7 @@ struct GamePaymentBroker::State {
     void Tick()
     {
         const auto now = std::chrono::steady_clock::now();
+        if (draft && GetTime() >= draft->quote.expiresAt) draft.reset();
         if (!session) {
 #if defined(_WIN32)
             const auto state = listener.Poll();
@@ -216,7 +246,12 @@ struct GamePaymentBroker::State {
         // current decision finishes to prevent a second request reentering it.
         timer.stop();
         const QPointer<QTimer> alive(&timer);
-        auto response = Dispatch(request, now);
+        UniValue response;
+        try {
+            response = Dispatch(request, now);
+        } catch (const std::exception&) {
+            response = Failure("STORAGE_UNCERTAIN", "Wallet operation could not be verified. Check the original trade before retrying.");
+        }
         if (!alive) return;
         response.pushKV("id", request.id);
         std::string encoded = response.write();
@@ -224,6 +259,117 @@ struct GamePaymentBroker::State {
         memory_cleanse(&encoded[0], encoded.size());
         lastActivity = std::chrono::steady_clock::now();
         timer.start(20);
+    }
+
+    UniValue QuoteResponse() const
+    {
+        UniValue result(UniValue::VOBJ);
+        const auto& quote = draft->quote;
+        result.pushKV("status", "review_required");
+        result.pushKV("trade_id", quote.tradeId);
+        result.pushKV("quote_id", quote.quoteId.GetHex());
+        result.pushKV("network", NETWORK);
+        result.pushKV("seller_address", draftAddress);
+        result.pushKV("amount_atoms", std::to_string(quote.sellerAtoms));
+        result.pushKV("fee_atoms", std::to_string(quote.feeAtoms));
+        result.pushKV("total_debit_atoms", std::to_string(quote.debitAtoms));
+        result.pushKV("expires_at", QDateTime::fromSecsSinceEpoch(quote.expiresAt).toUTC().toString(Qt::ISODate).toStdString());
+        return Success(result);
+    }
+
+    UniValue Buyer(const gamepay::Request& request)
+    {
+        using Result = GamePaymentJournalResult;
+        const auto trade = Parameter(request, "trade_id");
+        const auto quoteId = Parameter(request, "quote_id");
+        GamePaymentSeal seal;
+        const auto journal = wallet.ReadRegtestGamePaymentRecord(trade, seal);
+        if (journal == Result::Invalid) return Failure("INVALID_TRADE", "A canonical trade UUID is required.");
+        if (journal != Result::Existing && journal != Result::Missing)
+            return Failure("STORAGE_UNCERTAIN", "Check the original trade before retrying.");
+        const bool sealed = journal == Result::Existing;
+
+        if (request.method == "prepare") {
+            const auto text = Parameter(request, "seller_address");
+            CBitcoinAddress address(text);
+            CAmount amount = 0;
+            if (!address.IsValid(Params()) || address.ToString() != text)
+                return Failure("INVALID_ADDRESS", "Use a canonical recipient address on regtest.");
+            if (!ParseGameAmount(Parameter(request, "amount_atoms"), amount))
+                return Failure("INVALID_AMOUNT", "Enter a positive integer number of atoms.");
+            const auto seller = GetScriptForDestination(address.Get());
+            const auto intent = GetGamePaymentIntent(Params(), trade, seller, amount);
+            if (sealed) {
+                if (intent != seal.intentHash) return Failure("TRADE_CONFLICT", "This trade used different payment terms.");
+                return PaymentStatus(trade, seal.txid, wallet.InspectRegtestGamePayment(seal.txid));
+            }
+            if (draft) {
+                if (draft->quote.tradeId != trade) return Failure("REVIEW_BUSY", "Finish or cancel the active quote first.");
+                if (draft->quote.intentHash != intent) return Failure("TRADE_CONFLICT", "This trade used different payment terms.");
+                return QuoteResponse();
+            }
+            auto prepared = std::make_unique<GamePaymentDraft>();
+            switch (wallet.DraftRegtestGamePayment(trade, seller, amount, *prepared)) {
+            case Result::Stored: break;
+            case Result::Conflict: return Failure("TRADE_CONFLICT", "This trade used different payment terms.");
+            case Result::InsufficientFunds: return Failure("INSUFFICIENT_FUNDS", "Not enough confirmed wallet funds for the amount and fee.");
+            case Result::WalletLocked: return Failure("ADDRESS_UNAVAILABLE", "No reserved change address is available in the wallet key pool.");
+            case Result::Invalid: return Failure("INVALID_AMOUNT", "The requested payment is outside this wallet's fee or output policy.");
+            default: return Failure("STORAGE_UNCERTAIN", "Check the original trade before retrying.");
+            }
+            draft = std::move(prepared);
+            draftAddress = text;
+            return QuoteResponse();
+        }
+
+        if (request.method == "status") {
+            if (sealed) return PaymentStatus(trade, seal.txid, wallet.InspectRegtestGamePayment(seal.txid));
+            if (draft && draft->quote.tradeId == trade) return QuoteResponse();
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("trade_id", trade);
+            result.pushKV("status", "not_found");
+            return Success(result);
+        }
+        if (sealed) {
+            if (request.method == "cancel") return Failure("ALREADY_SEALED", "Check payment status. A signed payment cannot be cancelled here.");
+            if (quoteId != seal.quoteId.GetHex()) return Failure("TRADE_CONFLICT", "This payment already has a different approved quote.");
+        } else {
+            if (!draft || draft->quote.tradeId != trade || quoteId != draft->quote.quoteId.GetHex())
+                return Failure("QUOTE_EXPIRED", "Prepare and review a new quote for the same trade.");
+            if (request.method == "cancel") {
+                draft.reset();
+                UniValue result(UniValue::VOBJ);
+                result.pushKV("trade_id", trade);
+                result.pushKV("status", "cancelled");
+                return Success(result);
+            }
+
+            const auto& quote = draft->quote;
+            const QString summary = QObject::tr("Approve this regtest payment?\n\nTrade: %1\nRecipient: %2\nAmount: %3 AGR\nNetwork fee: %4 AGR\nTotal debit: %5 AGR")
+                .arg(QString::fromStdString(trade), QString::fromStdString(draftAddress),
+                     QString::fromStdString(FormatMoney(quote.sellerAtoms)), QString::fromStdString(FormatMoney(quote.feeAtoms)),
+                     QString::fromStdString(FormatMoney(quote.debitAtoms)));
+            SecureString passphrase;
+            const QPointer<QTimer> alive(&timer);
+            const bool approved = PromptForApproval(wallet, QObject::tr("Approve Agrarian game payment"), summary, passphrase);
+            if (!alive) return Failure("CANCELLED", "Payment prompt closed.");
+            if (!approved) {
+                draft.reset();
+                return Failure("CANCELLED", "Payment was not signed.");
+            }
+            const auto signedStatus = wallet.SignAndSealRegtestGamePayment(quote, quote.quoteId, draft->seller,
+                draft->change, draft->unsignedTx, seal, &passphrase, draft->reservedChange.get());
+            if (signedStatus == Result::AuthFailed) return Failure("AUTH_FAILED", "Wallet passphrase did not match.");
+            draft.reset();
+            if (signedStatus == Result::Invalid) return Failure("QUOTE_CHANGED", "Payment was not signed. Prepare a new quote for this trade.");
+            if (signedStatus != Result::Stored && signedStatus != Result::Existing)
+                return Failure("STORAGE_UNCERTAIN", "Check the original trade before retrying.");
+        }
+
+        uint256 txid;
+        const auto relay = wallet.RelaySealedRegtestGamePayment(trade, seal.intentHash, seal.quoteId, txid);
+        if (txid.IsNull()) return Failure("STORAGE_UNCERTAIN", "The payment may have been sent. Check the original trade.");
+        return PaymentStatus(trade, txid, relay);
     }
 
     int Transfer(bool send)
@@ -335,7 +481,7 @@ struct GamePaymentBroker::State {
                 result.pushKV("proof_scheme", "agr-game-receive/1");
                 result.pushKV("address_proof", proof.compactSignature);
             } else {
-                return Failure("UNSUPPORTED_OPERATION", "Buyer approvals are not enabled in this development build.");
+                return Buyer(request);
             }
         }
         return Success(result);

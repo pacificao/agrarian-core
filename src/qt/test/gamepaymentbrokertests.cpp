@@ -114,9 +114,9 @@ int runGamePaymentBrokerTests()
     if (!res.isObject() || res["result"]["status"].getValStr() != "authenticated") return 11;
     res = Exchange(client, R"({"id":"6","method":"balance","params":{}})");
     if (!res.isObject() || res["result"]["wallet_balance_atoms"].getValStr() != "0") return 12;
-    res = Exchange(client, R"({"id":"7","method":"approve","params":{"trade_id":"unimplemented","quote_id":"unimplemented"}})");
-    if (!res.isObject() || res["error"]["code"].getValStr() != "UNSUPPORTED_OPERATION") return 13;
-    std::cout << "Qt regtest broker: mainnet disabled, discovery, pairing UI, authenticated wallet balance, and buyer gate passed\n";
+    res = Exchange(client, R"({"id":"7","method":"prepare","params":{"trade_id":"unavailable","wallet_id":"desktop-wallet","network":"main","seller_address":"example","amount_atoms":"1"}})");
+    if (!res.isObject() || res["error"]["code"].getValStr() != "WRONG_NETWORK") return 13;
+    std::cout << "Qt regtest broker: mainnet disabled, discovery, pairing, balance, and wrong-network rejection passed\n";
     return 0;
 }
 #else

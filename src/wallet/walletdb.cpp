@@ -172,17 +172,25 @@ bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& 
     const CAmount fee = inputAtoms - changeAtoms - sellerAtoms;
     if (fee <= 0 || fee > maximumFee) return false;
 
-    CHashWriter intent(SER_GETHASH, PROTOCOL_VERSION);
-    intent << std::string("agr-game-pay/1 intent") << chain.NetworkIDString() << chain.HashGenesisBlock()
-        << tradeId << seller << sellerAtoms;
-    const auto intentHash = intent.GetHash();
-    if (!IsGamePaymentId(chain, tradeId, intentHash)) return false;
+    const auto intentHash = GetGamePaymentIntent(chain, tradeId, seller, sellerAtoms);
+    if (intentHash.IsNull()) return false;
 
     const auto templateHash = unsignedTx.GetHash();
     CHashWriter review(SER_GETHASH, PROTOCOL_VERSION);
     review << std::string("agr-game-pay/1 quote") << intentHash << templateHash << fee << now << expiresAt;
     out = {tradeId, intentHash, templateHash, review.GetHash(), sellerAtoms, fee, sellerAtoms + fee, now, expiresAt};
     return true;
+}
+
+uint256 GetGamePaymentIntent(const CChainParams& chain, const std::string& tradeId,
+    const CScript& seller, CAmount sellerAtoms)
+{
+    if (chain.NetworkIDString().empty() || chain.HashGenesisBlock().IsNull() || !IsGameTradeId(tradeId) ||
+        seller.empty() || sellerAtoms <= 0 || sellerAtoms > chain.MaxMoneyOut()) return uint256{};
+    CHashWriter intent(SER_GETHASH, PROTOCOL_VERSION);
+    intent << std::string("agr-game-pay/1 intent") << chain.NetworkIDString() << chain.HashGenesisBlock()
+        << tradeId << seller << sellerAtoms;
+    return intent.GetHash();
 }
 
 bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
@@ -197,20 +205,55 @@ bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
     return unsignedTx.GetHash() == quote.templateHash;
 }
 
-GamePaymentJournalResult CWalletDB::ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
-    const uint256& intentHash, GamePaymentSeal& out)
+GamePaymentJournalResult CWalletDB::ReadGamePaymentRecord(const CChainParams& chain, const std::string& tradeId,
+    GamePaymentSeal& out)
 {
     out = GamePaymentSeal{};
-    if (!IsGamePaymentId(chain, tradeId, intentHash)) return GamePaymentJournalResult::Invalid;
+    if (chain.NetworkIDString().empty() || chain.HashGenesisBlock().IsNull() || !IsGameTradeId(tradeId))
+        return GamePaymentJournalResult::Invalid;
     const auto key = GamePaymentKey(chain, tradeId);
     GamePaymentSeal record;
     bool notFound = false;
     if (!Read(key, record, &notFound))
         return notFound ? GamePaymentJournalResult::Missing : GamePaymentJournalResult::StorageError;
     if (!IsValidSeal(record)) return GamePaymentJournalResult::StorageError;
-    if (record.intentHash != intentHash) return GamePaymentJournalResult::Conflict;
     out = std::move(record);
     return GamePaymentJournalResult::Existing;
+}
+
+GamePaymentJournalResult CWalletDB::ReadGamePayment(const CChainParams& chain, const std::string& tradeId,
+    const uint256& intentHash, GamePaymentSeal& out)
+{
+    using Result = GamePaymentJournalResult;
+    out = GamePaymentSeal{};
+    if (!IsGamePaymentId(chain, tradeId, intentHash)) return Result::Invalid;
+    const auto status = ReadGamePaymentRecord(chain, tradeId, out);
+    if (status == Result::Existing && out.intentHash != intentHash) {
+        out = GamePaymentSeal{};
+        return Result::Conflict;
+    }
+    return status;
+}
+
+GamePaymentJournalResult CWalletDB::PinGamePaymentIntent(const CChainParams& chain, const std::string& tradeId,
+    const uint256& intentHash)
+{
+    using Result = GamePaymentJournalResult;
+    if (chain.NetworkIDString() != "regtest" || !IsGamePaymentId(chain, tradeId, intentHash)) return Result::Invalid;
+    const auto key = make_pair(string("gamepayintent1"),
+        make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
+    uint256 saved;
+    bool notFound = false;
+    if (Read(key, saved, &notFound)) {
+        if (saved.IsNull()) return Result::StorageError;
+        return saved == intentHash ? Result::Existing : Result::Conflict;
+    }
+    if (!notFound || !TxnBegin()) return Result::StorageError;
+    if (!Write(key, intentHash, false)) {
+        TxnAbort();
+        return Result::StorageError;
+    }
+    return TxnCommit(DB_TXN_SYNC) ? Result::Stored : Result::StorageError;
 }
 
 GamePaymentJournalResult CWalletDB::SealGamePayment(const CChainParams& chain, const std::string& tradeId,
