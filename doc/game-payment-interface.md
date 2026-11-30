@@ -2,9 +2,10 @@
 
 This is the mock contract, not an advertised Core capability. Core 2.1.9 and
 2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
-development branch includes an internal journal and a regtest-only wallet path
-for exact quotes, signing, sealing and relay. It registers no RPC and opens no
-IPC listener. Do not enable legacy cookie RPC as a game fallback.
+development branch includes an internal journal and regtest-only wallet paths
+for exact quotes, signing, sealing, relay and seller address proof. It registers
+no RPC and opens no IPC listener. Do not enable legacy cookie RPC as a game
+fallback.
 
 ## Setup and trust boundary
 
@@ -157,7 +158,10 @@ Core durably assigns one fresh wallet-owned P2PKH address per wallet, network
 and trade UUID before returning it. Subsequent approved requests for the same
 trade use that address, even after restarting or re-pairing. A new challenge
 means a fresh proof, not a new address. The buyer must use the address pinned
-by the game backend for that trade. `receive` can report `PAIRING_REQUIRED`,
+by the game backend for that trade. Once pinned, the backend must reject an
+address change even if the new proof is valid (including after a wallet restore
+from before the assignment); resolve such a case without replacing payment
+instructions for an existing trade. `receive` can report `PAIRING_REQUIRED`,
 `WRONG_NETWORK`, `INVALID_CHALLENGE`, `WALLET_LOCKED`, `AUTH_FAILED`,
 `CANCELLED`, `ADDRESS_UNAVAILABLE` or `STORAGE_UNCERTAIN`.
 
@@ -239,10 +243,15 @@ does not provide the approval prompt or scoped unlocking. The separate relay
 path reads only the previously sealed exact bytes and returns the original
 TXID, whether the result is local broadcast, confirmation or unknown.
 
+The seller adapter atomically removes a reserved key from the wallet keypool
+and pins its address to the trade before returning a proof. It requires a
+wallet already unlocked for full signing. Core itself has no backend challenge
+store and does not consume server nonces.
+
 Not yet implemented: Windows and Linux IPC/discovery, explicit pairing/revocation,
 wallet-owned approval/unlock, wallet coin selection and change reservation,
-seller receiving-address/proof, and game-side status and settlement. The isolated
-wallet tests do not cover those integrations.
+and game-side status and settlement. The isolated wallet tests do not cover
+those integrations; no desktop client can call the wallet adapters yet.
 The game-payment release requires a packaged Qt wallet and native game client
 on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
 Linux targets and check the approval prompt on Wayland and X11. Run a fresh

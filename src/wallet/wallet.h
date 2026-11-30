@@ -75,6 +75,12 @@ class CScript;
 class CWalletTx;
 
 enum class GamePaymentRelayResult { Unavailable, Invalid, StorageError, BroadcastUnknown, Broadcast, Confirmed };
+enum class GameReceiveResult { Ready, Unavailable, Invalid, WalletLocked, StorageError };
+
+struct GameReceiveProof {
+    std::string address;
+    std::string compactSignature;
+};
 
 /** (client) version numbers for particular wallet features */
 enum WalletFeature {
@@ -517,6 +523,9 @@ public:
     // previously sealed transaction for this exact approval may be submitted.
     GamePaymentRelayResult RelaySealedRegtestGamePayment(const std::string& tradeId,
         const uint256& intentHash, const uint256& approvedQuoteId, uint256& txid);
+    // Caller must have obtained wallet-owned consent for this exact challenge.
+    GameReceiveResult GetRegtestGameReceiveProof(const std::string& tradeId,
+        const std::string& challenge, GameReceiveProof& out);
     bool AddAccountingEntry(const CAccountingEntry&, CWalletDB & pwalletdb);
     int GenerateObfuscationOutputs(int nTotalValue, std::vector<CTxOut>& vout);
     bool CreateCoinStake(const CKeyStore& keystore, unsigned int nBits, int64_t nSearchInterval, CMutableTransaction& txNew, unsigned int& nTxNewTime);

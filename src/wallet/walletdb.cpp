@@ -33,10 +33,9 @@ static uint64_t nAccountingEntryNumber = 0;
 namespace {
 constexpr size_t MAX_GAME_PAYMENT_BYTES = 100000;
 
-bool IsGamePaymentId(const CChainParams& chain, const std::string& tradeId, const uint256& intentHash)
+bool IsGameTradeId(const std::string& tradeId)
 {
-    if (chain.NetworkIDString().empty() || chain.HashGenesisBlock().IsNull() || intentHash.IsNull() || tradeId.size() != 36)
-        return false;
+    if (tradeId.size() != 36) return false;
     for (size_t i = 0; i < tradeId.size(); ++i) {
         const char c = tradeId[i];
         if (i == 8 || i == 13 || i == 18 || i == 23) {
@@ -46,6 +45,12 @@ bool IsGamePaymentId(const CChainParams& chain, const std::string& tradeId, cons
         }
     }
     return tradeId != "00000000-0000-0000-0000-000000000000";
+}
+
+bool IsGamePaymentId(const CChainParams& chain, const std::string& tradeId, const uint256& intentHash)
+{
+    return !chain.NetworkIDString().empty() && !chain.HashGenesisBlock().IsNull() &&
+        !intentHash.IsNull() && IsGameTradeId(tradeId);
 }
 
 auto GamePaymentKey(const CChainParams& chain, const std::string& tradeId)
@@ -81,6 +86,41 @@ bool IsValidSeal(const GamePaymentSeal& record)
     }
 }
 } // namespace
+
+GamePaymentJournalResult CWalletDB::ReadRegtestGameReceiveKey(const CChainParams& chain,
+    const std::string& tradeId, CKeyID& keyId)
+{
+    using Result = GamePaymentJournalResult;
+    keyId.SetNull();
+    if (chain.NetworkIDString() != "regtest" || !IsGameTradeId(tradeId)) return Result::Invalid;
+    const auto key = make_pair(string("gamereceive1"),
+        make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
+    bool notFound = false;
+    CKeyID candidate;
+    if (!Read(key, candidate, &notFound)) return notFound ? Result::Missing : Result::StorageError;
+    if (candidate.IsNull()) return Result::StorageError;
+    keyId = candidate;
+    return Result::Existing;
+}
+
+GamePaymentJournalResult CWalletDB::StoreRegtestGameReceiveKey(const CChainParams& chain,
+    const std::string& tradeId, int64_t poolIndex, const CKeyID& keyId)
+{
+    using Result = GamePaymentJournalResult;
+    if (chain.NetworkIDString() != "regtest" || !IsGameTradeId(tradeId) || poolIndex < 0 || keyId.IsNull())
+        return Result::Invalid;
+    const auto key = make_pair(string("gamereceive1"),
+        make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
+    if (!TxnBegin()) return Result::StorageError;
+    CKeyPool entry;
+    // Consume the key and pin the address in the same durable transaction.
+    if (!ReadPool(poolIndex, entry) || entry.vchPubKey.GetID() != keyId ||
+        !Write(key, keyId, false) || !ErasePool(poolIndex)) {
+        TxnAbort();
+        return Result::StorageError;
+    }
+    return TxnCommit(DB_TXN_SYNC) ? Result::Stored : Result::StorageError;
+}
 
 bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& tradeId,
     const CScript& seller, CAmount sellerAtoms, const CScript& walletChange,

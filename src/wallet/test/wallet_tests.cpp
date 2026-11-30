@@ -4,9 +4,11 @@
 
 #include "wallet/wallet.h"
 #include "chainparams.h"
+#include "hash.h"
 #include "protocol.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "utilstrencodings.h"
 #include "wallet/walletdb.h"
 
 #include <set>
@@ -235,6 +237,63 @@ BOOST_FIXTURE_TEST_CASE(game_payment_wallet_rechecks_funding_before_signing, Tes
     BOOST_CHECK(spending.RelaySealedRegtestGamePayment(trade, quote.intentHash, quote.quoteId, submitted) == RelayResult::BroadcastUnknown);
     BOOST_CHECK(submitted == txid);
     BOOST_CHECK_EQUAL(mempool.size(), 0U);
+}
+
+BOOST_FIXTURE_TEST_CASE(game_payment_seller_proof_and_address_reopen, TestingSetup)
+{
+    struct RegtestOnly {
+        RegtestOnly()
+        {
+            SelectParams(CBaseChainParams::REGTEST);
+            mapArgs["-keypool"] = "2";
+        }
+        ~RegtestOnly()
+        {
+            mapArgs.erase("-keypool");
+            SelectParams(CBaseChainParams::UNITTEST);
+        }
+    } network;
+    using Result = GameReceiveResult;
+    const std::string file = "game-receive-test.dat";
+    const std::string trade = "112d3965-1b44-4d7b-b49c-ae3dae10bd8c";
+    const std::string otherTrade = "212d3965-1b44-4d7b-b49c-ae3dae10bd8c";
+    const std::string firstChallenge(64, '1'), nextChallenge(64, '2');
+    GameReceiveProof first;
+    {
+        CWalletDB db(file, "cr+");
+        CWallet wallet(file);
+        GameReceiveProof rejected;
+        BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, std::string(64, 'A'), rejected) == Result::Invalid);
+        BOOST_CHECK(wallet.GetRegtestGameReceiveProof("not a trade", firstChallenge, rejected) == Result::Invalid);
+        BOOST_CHECK(rejected.address.empty());
+        wallet.fWalletUnlockAnonymizeOnly = true;
+        BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, rejected) == Result::WalletLocked);
+        wallet.fWalletUnlockAnonymizeOnly = false;
+        BOOST_REQUIRE(wallet.GetRegtestGameReceiveProof(trade, firstChallenge, first) == Result::Ready);
+    }
+    CWallet reopened(file);
+    bool firstRun = false;
+    BOOST_REQUIRE(reopened.LoadWallet(firstRun) == DB_LOAD_OK);
+    GameReceiveProof second, other;
+    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(trade, nextChallenge, second) == Result::Ready);
+    BOOST_CHECK_EQUAL(first.address, second.address);
+    BOOST_CHECK_NE(first.compactSignature, second.compactSignature);
+    BOOST_REQUIRE(reopened.GetRegtestGameReceiveProof(otherTrade, firstChallenge, other) == Result::Ready);
+    BOOST_CHECK_NE(first.address, other.address);
+
+    const auto verifies = [&](const GameReceiveProof& proof, const std::string& uuid, const std::string& nonce) {
+        const std::string payload = "agr-game-receive/1\nregtest\n" + uuid + "\n" + proof.address + "\n" + nonce;
+        bool malformed = false;
+        const auto signature = DecodeBase64(proof.compactSignature.c_str(), &malformed);
+        CPubKey recovered;
+        return !malformed && signature.size() == 65 &&
+            recovered.RecoverCompact(Hash(payload.begin(), payload.end()), signature) &&
+            CBitcoinAddress(recovered.GetID()).ToString() == proof.address;
+    };
+    BOOST_CHECK(verifies(first, trade, firstChallenge));
+    BOOST_CHECK(verifies(second, trade, nextChallenge));
+    BOOST_CHECK(!verifies(first, trade, nextChallenge));
+    BOOST_CHECK(!verifies(first, otherTrade, firstChallenge));
 }
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles

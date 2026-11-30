@@ -11,6 +11,7 @@
 #include "base58.h"
 #include "checkpoints.h"
 #include "coincontrol.h"
+#include "hash.h"
 #include "kernel.h"
 #include "masternode-budget.h"
 #include "net.h"
@@ -24,6 +25,7 @@
 #include "txdb.h"
 #include "util.h"
 #include "utilmoneystr.h"
+#include "utilstrencodings.h"
 #include "zagrchain.h"
 
 #include "denomination_functions.h"
@@ -2743,6 +2745,53 @@ GamePaymentRelayResult CWallet::RelaySealedRegtestGamePayment(const std::string&
     RelayTransaction(tx, raw);
     // Local mempool acceptance is not delivery or confirmation by another node.
     return Result::Broadcast;
+}
+
+GameReceiveResult CWallet::GetRegtestGameReceiveProof(const std::string& tradeId,
+    const std::string& challenge, GameReceiveProof& out)
+{
+    using Result = GameReceiveResult;
+    using Journal = GamePaymentJournalResult;
+    LOCK2(cs_main, cs_wallet);
+    out = GameReceiveProof{};
+    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return Result::Unavailable;
+    if (challenge.size() != 64 || !std::all_of(challenge.begin(), challenge.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        })) return Result::Invalid;
+
+    try {
+        CWalletDB db(strWalletFile);
+        CKeyID keyId;
+        const auto prior = db.ReadRegtestGameReceiveKey(Params(), tradeId, keyId);
+        if (prior == Journal::Invalid) return Result::Invalid;
+        if (prior != Journal::Missing && prior != Journal::Existing) return Result::StorageError;
+        if (IsLocked() || fWalletUnlockAnonymizeOnly) return Result::WalletLocked;
+        if (prior == Journal::Missing) {
+            CKeyPool entry;
+            int64_t index = -1;
+            ReserveKeyFromKeyPool(index, entry);
+            if (index < 0 || !entry.vchPubKey.IsValid()) return Result::Unavailable;
+            keyId = entry.vchPubKey.GetID();
+            // Do not return the reserved key to the pool on an uncertain write.
+            if (db.StoreRegtestGameReceiveKey(Params(), tradeId, index, keyId) != Journal::Stored)
+                return Result::StorageError;
+        }
+
+        CKey privateKey;
+        if (!GetKey(keyId, privateKey) || privateKey.GetPubKey().GetID() != keyId)
+            return Result::StorageError;
+        CBitcoinAddress address;
+        if (!address.Set(keyId)) return Result::StorageError;
+        const std::string encoded = address.ToString();
+        const std::string preimage = "agr-game-receive/1\nregtest\n" + tradeId + "\n" + encoded + "\n" + challenge;
+        const auto digest = Hash(preimage.begin(), preimage.end());
+        std::vector<unsigned char> signature;
+        if (!privateKey.SignCompact(digest, signature) || signature.size() != 65) return Result::Unavailable;
+        out = {encoded, EncodeBase64(signature.data(), signature.size())};
+        return Result::Ready;
+    } catch (const std::exception&) {
+        return Result::StorageError;
+    }
 }
 
 CAmount CWallet::GetMinimumFee(unsigned int nTxBytes, unsigned int nConfirmTarget, const CTxMemPool& pool)
