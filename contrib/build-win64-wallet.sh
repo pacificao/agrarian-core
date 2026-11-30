@@ -73,22 +73,27 @@ require_cmd grep
 require_cmd cp
 ensure_posix_mingw
 
-echo "Building Win64 depends for $HOST..."
-echo "Building native Qt6 host tools and metadata for $BUILD_HOST..."
-# Keep the top-level depends scheduler serial. Individual package build
-# systems still use parallelism, but parallel package configure steps race on
-# the shared depends prefix and can make Qt see missing zlib/OpenSSL paths.
-make -C depends HOST="$BUILD_HOST" NO_QT=0 qt -j1
-qt_host_cache=( "$ROOT/depends/built/$BUILD_HOST/qt"/qt-*.tar.gz )
-if [[ ${#qt_host_cache[@]} -ne 1 || ! -f "${qt_host_cache[0]}" ]]; then
-  echo "Could not locate a single native Qt6 cache archive for $BUILD_HOST" >&2
-  exit 1
+if [[ "${AGRARIAN_USE_STAGED_DEPENDS:-0}" != 1 ]]; then
+  echo "Building Win64 depends for $HOST..."
+  echo "Building native Qt6 host tools and metadata for $BUILD_HOST..."
+  # A serial top-level depends build keeps its shared prefix consistent.
+  make -C depends HOST="$BUILD_HOST" NO_QT=0 qt -j1
+  qt_host_cache=( "$ROOT/depends/built/$BUILD_HOST/qt"/qt-*.tar.gz )
+  if [[ ${#qt_host_cache[@]} -ne 1 || ! -f "${qt_host_cache[0]}" ]]; then
+    echo "Could not locate a single native Qt6 cache archive for $BUILD_HOST" >&2
+    exit 1
+  fi
+  mkdir -p "$ROOT/depends/$BUILD_HOST"
+  tar --no-same-owner -xf "${qt_host_cache[0]}" -C "$ROOT/depends/$BUILD_HOST"
+  make -C depends HOST="$HOST" NO_QT=0 -j1
 fi
-mkdir -p "$ROOT/depends/$BUILD_HOST"
-tar --no-same-owner -xf "${qt_host_cache[0]}" -C "$ROOT/depends/$BUILD_HOST"
-make -C depends HOST="$HOST" NO_QT=0 -j1
 require_path "$PREFIX/share/config.site"
 ensure_native_tools
+
+# CI can save completed dependency archives before wallet compilation starts.
+if [[ "${AGRARIAN_DEPENDS_ONLY:-0}" == 1 ]]; then
+  exit 0
+fi
 
 ./autogen.sh
 
