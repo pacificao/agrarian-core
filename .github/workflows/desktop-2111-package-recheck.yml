@@ -1,0 +1,105 @@
+name: Agrarian 2.1.11 package recheck
+
+on:
+  push:
+    branches: [release/2.1.11-game-payments]
+    paths:
+      - .github/workflows/desktop-2111-package-recheck.yml
+      - test/functional/desktop_package_smoke.py
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  ARTIFACT_RUN: '46739209722'
+  ARTIFACT_COMMIT: 6e84272ef66fb39a6b929ac7c39c17b2e33ee5ea
+  AGRARIAN_EXPECTED_VERSION: v2.1.11
+  AGRARIAN_TEST_MAINNET_GAMEPAY: '1'
+
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify artifact source and test-only changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$ARTIFACT_COMMIT" "$GITHUB_SHA"
+          git diff --exit-code "$ARTIFACT_COMMIT" "$GITHUB_SHA" -- . \
+            ':(exclude).github/workflows/desktop-2111-package-recheck.yml' \
+            ':(exclude)test/functional/desktop_package_smoke.py'
+          gh run view "$ARTIFACT_RUN" --repo "$GITHUB_REPOSITORY" --json status,headSha,jobs |
+            jq -e --arg commit "$ARTIFACT_COMMIT" '
+              .status == "completed" and .headSha == $commit and
+              ([.jobs[] | select(.conclusion == "success") | .name] |
+                (index("Build ubuntu x64") != null and index("Build windows x64") != null))'
+
+  ubuntu-package:
+    needs: provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-ubuntu-x64
+          path: ${{ runner.temp }}/wallet-candidate
+          run-id: ${{ env.ARTIFACT_RUN }}
+          github-token: ${{ github.token }}
+      - name: Exercise the downloaded package on pristine Ubuntu userspace
+        run: |
+          cd "$RUNNER_TEMP/wallet-candidate"
+          test "$(head -n 1 BUILD-INFO.txt)" = "commit=$ARTIFACT_COMMIT"
+          sha256sum --check --strict SHA256SUMS
+          docker run --rm --env AGRARIAN_EXPECTED_VERSION --env AGRARIAN_TEST_MAINNET_GAMEPAY -v "$PWD:/package:ro" \
+            -v "$GITHUB_WORKSPACE/test/functional/desktop_package_smoke.py:/smoke.py:ro" \
+            -v "$GITHUB_WORKSPACE/test/functional/first_party_pool_guard.py:/guard.py:ro" ubuntu:24.04 bash -euxc '
+            apt-get update
+            apt-get install -y --no-install-recommends python3 xvfb xauth ca-certificates \
+              fonts-dejavu-core libegl1 libgl1 libfontconfig1 libfreetype6 libharfbuzz0b libcurl4t64 \
+              libglib2.0-0t64 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+              libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 \
+              libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxrender1
+            cd /tmp
+            tar -xzf /package/agrarian-ubuntu-24.04-x64.tar.gz
+            ldd agrarian/bin/agrarian-qt
+            test -s agrarian/bin/miners/COPYING
+            test ! -e agrarian/bin/miners/cpuminer
+            test -x agrarian/bin/miners/agrarian-pool-worker
+            runuser -u nobody -- agrarian/bin/miners/agrarian-pool-worker --check-tls-backend
+            echo "9387b4e30715e7599843d24bc3bdded5921788d54f2e46dc5cddabf6bc8f5727  agrarian/bin/miners/quark-screen.cl" | sha256sum -c -
+            runuser -u nobody -- python3 /guard.py agrarian/bin/miners/agrarian-pool-worker
+            runuser -u nobody -- xvfb-run -a python3 /smoke.py --qt agrarian/bin/agrarian-qt --daemon agrarian/bin/agrariand
+          '
+
+  windows-package:
+    needs: provenance
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-windows-x64
+          path: ${{ runner.temp }}/wallet-candidate
+          run-id: ${{ env.ARTIFACT_RUN }}
+          github-token: ${{ github.token }}
+      - name: Install and exercise the downloaded package on Windows
+        shell: pwsh
+        run: |
+          $parameters = @{
+            ArtifactDirectory = Join-Path $env:RUNNER_TEMP 'wallet-candidate'
+            Destination = Join-Path $env:RUNNER_TEMP 'agrarian-installed'
+            ExpectedCommit = $env:ARTIFACT_COMMIT
+          }
+          & ./test/functional/windows_package_smoke.ps1 @parameters
