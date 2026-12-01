@@ -580,6 +580,52 @@ BOOST_FIXTURE_TEST_CASE(game_payment_seller_proof_and_address_reopen, TestingSet
     BOOST_CHECK(!verifies(first, otherTrade, firstChallenge));
 }
 
+BOOST_FIXTURE_TEST_CASE(game_payment_mainnet_opt_in_and_network_separation, TestingSetup)
+{
+    struct Restore {
+        CBaseChainParams::Network chain{Params().NetworkID()};
+        std::map<std::string, std::string> args{mapArgs};
+        ~Restore() { SelectParams(chain); mapArgs.swap(args); }
+    } restore;
+    SelectParams(CBaseChainParams::MAIN);
+    mapArgs.erase("-gamepay");
+    const std::string trade = "312d3965-1b44-4d7b-b49c-ae3dae10bd8c";
+    const std::string challenge(64, '3');
+    const SecureString passphrase("isolated mainnet unit-test fixture only");
+    CWalletDB db("game-mainnet-fixture.dat", "cr+");
+    CWallet wallet("game-mainnet-fixture.dat");
+    CKey key;
+    key.MakeNewKey(true);
+    WriteGameEncryptedFixture(db, passphrase, {}, {key});
+    bool firstRun = false;
+    BOOST_REQUIRE(wallet.LoadWallet(firstRun) == DB_LOAD_OK);
+    GameReceiveProof proof;
+    BOOST_CHECK(wallet.GetRegtestGameReceiveProof(trade, challenge, proof, &passphrase) == GameReceiveResult::Unavailable);
+    mapArgs["-gamepay"] = "1";
+    BOOST_REQUIRE(wallet.GetRegtestGameReceiveProof(trade, challenge, proof, &passphrase) == GameReceiveResult::Ready);
+    BOOST_CHECK(wallet.IsLocked());
+    BOOST_CHECK(CBitcoinAddress(proof.address).IsValid(Params()));
+    const auto signature = DecodeBase64(proof.compactSignature.c_str());
+    const auto signedFor = [&](const std::string& network) {
+        const std::string message = "agr-game-receive/1\n" + network + "\n" + trade + "\n" + proof.address + "\n" + challenge;
+        CPubKey recovered;
+        return recovered.RecoverCompact(Hash(message.begin(), message.end()), signature) &&
+            CBitcoinAddress(recovered.GetID()).ToString() == proof.address;
+    };
+    BOOST_CHECK(signedFor("main"));
+    BOOST_CHECK(!signedFor("regtest"));
+    CKeyID regtestKey;
+    BOOST_CHECK(db.ReadRegtestGameReceiveKey(Params(CBaseChainParams::REGTEST), trade, regtestKey) ==
+        GamePaymentJournalResult::Missing);
+    const auto script = GetScriptForDestination(key.GetPubKey().GetID());
+    const auto mainIntent = GetGamePaymentIntent(Params(), trade, script, COIN);
+    BOOST_CHECK(mainIntent != GetGamePaymentIntent(Params(CBaseChainParams::REGTEST), trade, script, COIN));
+    BOOST_CHECK(db.PinGamePaymentIntent(Params(), trade, mainIntent) == GamePaymentJournalResult::Stored);
+    SelectParams(CBaseChainParams::TESTNET);
+    BOOST_CHECK(!IsGamePaymentWalletNetworkEnabled(Params()));
+    BOOST_CHECK(!IsGamePaymentWalletNetworkEnabled(Params(CBaseChainParams::MAIN)));
+}
+
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles
 #define RUN_TESTS 100
 

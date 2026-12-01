@@ -4,12 +4,17 @@ The desktop wallet now displays the clean release version (`v2.1.11`) instead
 of appending a stray `-g`. This release does not change network rules or require
 an upgrade of the production daemons.
 
-This release includes the local game-payment integration from Preview 1. The
-game connection is **off by default and available only on regtest**. The wallet
-still works as a standalone wallet. To test the game connection, use a
-disposable wallet in a separate data directory with `-regtest -gamepayregtest=1`.
-Do not move live keys or balances into the test wallet. This release does not
-enable mainnet game payments or move the game's tester feed.
+This release adds opt-in **mainnet game payments** to the Windows and Linux
+desktop wallet. Launch the ordinary mainnet wallet with `-gamepay=1` to let a
+locally paired Agrarian Game request payments. The game connection is off by
+default, and the wallet still works without the game. Core shows a real-AGR
+warning and requires approval before signing. Exiting Core revokes local
+pairings; re-pairing does not erase or duplicate any approved payment.
+
+For rehearsals, keep using a disposable wallet in a separate data directory
+with `-regtest -gamepayregtest=1`. Do not move live keys or balances into that
+wallet. Game delivery is verified separately by the game backend; a wallet
+report of local broadcast is not a delivery confirmation.
 
 Core controls the keys and prompts the player to approve the exact recipient,
 amount and fee. The game must save both the original trade UUID and quote ID

@@ -1,19 +1,22 @@
-# Native game payments: `agr-game-pay/1` draft
+# Native game payments: `agr-game-pay/1`
 
-This is the mock contract, not an advertised Core capability. Core 2.1.9 and
-2.1.10 ship general-purpose local RPC, not the game protocol. The 2.1.11
-development branch includes an internal journal and regtest-only wallet paths
+Core 2.1.9 and 2.1.10 ship general-purpose local RPC, not the game protocol.
+Preview 1 supports regtest only. The stable 2.1.11 candidate supports opt-in
+mainnet and regtest wallet paths with an internal journal
 for exact quotes, signing, sealing, relay and seller address proof. It also
 includes a shared frame decoder, strict request parser, single-use session
-challenge, and in-memory regtest pairing registry with wallet/network scope
-checks and revocation. On regtest only, launch the development Qt wallet with
-`-gamepayregtest=1` to start the local broker. It routes discovery, temporary
+challenge, and an in-memory pairing registry scoped to the running wallet and
+network. Launch the ordinary mainnet Qt wallet with `-gamepay=1` and use
+`network:"main"` in scoped game requests. Launch an isolated QA wallet with
+`-regtest -gamepayregtest=1` and use `network:"regtest"` for tests. Neither
+option changes the active chain. The local broker routes discovery, temporary
 pairing, authenticated balance, seller proof, and the buyer quote, approval,
 cancel and recovery operations. Quit Core to discard the in-memory pairings;
 restart and re-pair, then use the same trade UUID and original quote ID to
 recover a signed transaction without authorizing a new one.
-No listener is started by default or on mainnet. Do not enable legacy cookie
-RPC as a game fallback.
+No listener is started by default or on testnet. Do not enable legacy cookie
+RPC as a game fallback. Live trades must use the mainnet broker and mainnet
+seller proofs; a regtest broker or proof is never a valid fallback.
 
 ## Setup and trust boundary
 
@@ -42,8 +45,8 @@ RPC as a game fallback.
   and [Linux local socket documentation](https://man7.org/linux/man-pages/man7/unix.7.html).
 - On both platforms the player consents in a Core-owned pairing prompt for a
   selected wallet/network. Give the game a revocable capability restricted to
-  the operations below, not an RPC token. Revoke locally in Core; close active
-  sessions and require fresh consent to re-pair. A revoked pairing cannot
+  the operations below, not an RPC token. Exit Core to revoke all active
+  sessions; restart without the opt-in to disable the integration. A revoked pairing cannot
   inspect or cancel payments, and revocation cannot erase a payment seal. This
   is not a sandbox against arbitrary malware running as the same OS user.
 - The game draws the review inline. A game process cannot attest that a human
@@ -284,7 +287,7 @@ expires. A quote ID is not an authorization credential. Do not accept quotes,
 input values, or change ownership from the game. The validator does not verify
 chain spendability or script signatures and does not itself reserve inputs.
 The wallet adapter rechecks active-chain UTXOs, mempool spends, wallet-owned
-change, and the exact quote before signing on regtest. If the wallet is
+change, and the exact quote before signing. If the wallet is
 encrypted, it derives a signing key only for the explicitly approved ordinary
 single-key input scripts. It checks current fee policy against the signed size
 before recording the seal. It still requires the caller to select inputs and
@@ -299,10 +302,11 @@ key without unlocking the wallet. New trades require an available pre-generated
 keypool entry if the wallet is locked. Core itself has no backend challenge
 store and does not consume server nonces.
 
-Still required for production: Windows and Linux packaged-game testing,
-pairing revocation UI and OS-protected persistent pairings, and independent
-game-side settlement. The opt-in Qt broker is regtest-only and is not a
-mainnet payment interface.
+The broker uses temporary pairings exclusively. An individual-pairing
+revocation UI and OS-protected persistent pairings are not included. Before
+opening mainnet purchases, verify the final Windows and Linux packages with
+the game, and independently verify the game backend's mainnet settlement
+configuration. Keep the game's live purchase switch off until those checks pass.
 The game-payment release requires a packaged Qt wallet and native game client
 on Windows x64 and Linux x64. Use clean Ubuntu 24.04 and 26.04 as the initial
 Linux targets and check the approval prompt on Wayland and X11. Run a fresh

@@ -57,7 +57,7 @@ WalletModel::WalletModel(CWallet* wallet, OptionsModel* optionsModel, QObject* p
     pollTimer->start(MODEL_UPDATE_DELAY);
 
     subscribeToCoreSignals();
-    if (GetBoolArg("-gamepayregtest", false)) {
+    if (GamePaymentBroker::IsEnabledForCurrentNetwork()) {
         gamePaymentBroker = std::make_unique<GamePaymentBroker>(*wallet);
         if (!gamePaymentBroker->Start()) gamePaymentBroker.reset();
     }

@@ -6,13 +6,14 @@
 
 class CWallet;
 
-// An explicit regtest-only Qt service. Never exposes the wallet's RPC cookie.
+// An opt-in local Qt service for mainnet and regtest. Never exposes the wallet's RPC cookie.
 class GamePaymentBroker
 {
 public:
     explicit GamePaymentBroker(CWallet& wallet);
     ~GamePaymentBroker();
     bool Start();
+    static bool IsEnabledForCurrentNetwork();
 
 private:
     struct State;

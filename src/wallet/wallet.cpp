@@ -2653,7 +2653,7 @@ bool CWallet::GetRegtestGameWalletBalance(GameWalletBalance& out) const
 {
     LOCK2(cs_main, cs_wallet);
     out = GameWalletBalance{};
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked || !pcoinsTip) return false;
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked || !pcoinsTip) return false;
     std::vector<COutput> candidates;
     AvailableCoins(candidates, true);
     CAmount available = 0;
@@ -2675,7 +2675,7 @@ bool CWallet::PrepareRegtestGamePayment(const std::string& tradeId, const CScrip
 {
     LOCK2(cs_main, cs_wallet);
     out = GamePaymentQuote{};
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return false;
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked) return false;
     std::vector<CAmount> funding;
     return GetGamePaymentFunding(*this, unsignedTx, change, funding) &&
         BuildRegtestGamePaymentQuote(Params(), tradeId, seller, amount, change, unsignedTx, funding,
@@ -2691,7 +2691,7 @@ GamePaymentJournalResult CWallet::DraftRegtestGamePayment(const std::string& tra
     const auto& chain = Params();
     const auto intent = GetGamePaymentIntent(chain, tradeId, seller, amount);
     CTxDestination recipient;
-    if (chain.NetworkIDString() != "regtest" || !fFileBacked || !pcoinsTip || intent.IsNull() ||
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || !fFileBacked || !pcoinsTip || intent.IsNull() ||
         !ExtractDestination(seller, recipient) || GetScriptForDestination(recipient) != seller ||
         CTxOut(amount, seller).IsDust(::minRelayTxFee)) return Result::Invalid;
 
@@ -2780,7 +2780,7 @@ GamePaymentJournalResult CWallet::ReadRegtestGamePaymentRecord(const std::string
 {
     LOCK2(cs_main, cs_wallet);
     out = GamePaymentSeal{};
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return GamePaymentJournalResult::Invalid;
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked) return GamePaymentJournalResult::Invalid;
     try {
         return CWalletDB(strWalletFile).ReadGamePaymentRecord(Params(), tradeId, out);
     } catch (const std::exception&) {
@@ -2791,7 +2791,7 @@ GamePaymentJournalResult CWallet::ReadRegtestGamePaymentRecord(const std::string
 GamePaymentRelayResult CWallet::InspectRegtestGamePayment(const uint256& txid) const
 {
     LOCK(cs_main);
-    if (Params().NetworkIDString() != "regtest" || txid.IsNull() || !pcoinsTip)
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || txid.IsNull() || !pcoinsTip)
         return GamePaymentRelayResult::Unavailable;
     CTransaction observed;
     uint256 blockHash;
@@ -2837,7 +2837,7 @@ GamePaymentJournalResult CWallet::SignAndSealRegtestGamePayment(const GamePaymen
     using Result = GamePaymentJournalResult;
     LOCK2(cs_main, cs_wallet);
     out = GamePaymentSeal{};
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked || approvedQuoteId.IsNull() ||
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked || approvedQuoteId.IsNull() ||
         quote.quoteId != approvedQuoteId)
         return Result::Invalid;
 
@@ -2898,7 +2898,7 @@ GamePaymentRelayResult CWallet::RelaySealedRegtestGamePayment(const std::string&
     using Result = GamePaymentRelayResult;
     LOCK2(cs_main, cs_wallet);
     txid.SetNull();
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return Result::Unavailable;
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked) return Result::Unavailable;
     if (approvedQuoteId.IsNull()) return Result::Invalid;
 
     CWalletDB db(strWalletFile);
@@ -2952,7 +2952,7 @@ GameReceiveResult CWallet::GetRegtestGameReceiveProof(const std::string& tradeId
     using Journal = GamePaymentJournalResult;
     LOCK2(cs_main, cs_wallet);
     out = GameReceiveProof{};
-    if (Params().NetworkIDString() != "regtest" || !fFileBacked) return Result::Unavailable;
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || !fFileBacked) return Result::Unavailable;
     if (challenge.size() != 64 || !std::all_of(challenge.begin(), challenge.end(), [](char c) {
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         })) return Result::Invalid;
@@ -2990,7 +2990,7 @@ GameReceiveResult CWallet::GetRegtestGameReceiveProof(const std::string& tradeId
         CBitcoinAddress address;
         if (!address.Set(keyId)) return Result::StorageError;
         const std::string encoded = address.ToString();
-        const std::string preimage = "agr-game-receive/1\nregtest\n" + tradeId + "\n" + encoded + "\n" + challenge;
+        const std::string preimage = "agr-game-receive/1\n" + Params().NetworkIDString() + "\n" + tradeId + "\n" + encoded + "\n" + challenge;
         const auto digest = Hash(preimage.begin(), preimage.end());
         std::vector<unsigned char> signature;
         if (!privateKey.SignCompact(digest, signature) || signature.size() != 65) return Result::Unavailable;
@@ -3421,7 +3421,7 @@ void CReserveKey::KeepKey()
 bool CReserveKey::KeepRegtestGameKey(const CScript& expectedChange)
 {
     AssertLockHeld(pwallet->cs_wallet);
-    if (Params().NetworkIDString() != "regtest" || nIndex < 0 || !vchPubKey.IsValid() ||
+    if (!IsGamePaymentWalletNetworkEnabled(Params()) || nIndex < 0 || !vchPubKey.IsValid() ||
         expectedChange != GetScriptForDestination(vchPubKey.GetID())) return false;
     const int64_t index = nIndex;
     nIndex = -1; // Do not recycle this reservation if the disk result is uncertain.

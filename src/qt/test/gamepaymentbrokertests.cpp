@@ -72,12 +72,31 @@ int runGamePaymentBrokerTests()
     QTemporaryDir runtime;
     if (!runtime.isValid()) return 1;
     qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
+    mapArgs.erase("-gamepay");
     mapArgs["-gamepayregtest"] = "1";
     CWallet empty("qa-virtual-wallet.dat");
     SelectParams(CBaseChainParams::MAIN);
     GamePaymentBroker disabled(empty);
     if (disabled.Start()) return 2;
+    mapArgs["-gamepay"] = "1";
+    {
+        GamePaymentBroker live(empty);
+        if (!live.Start()) return 14;
+        QLocalSocket client;
+        client.connectToServer(runtime.path() + "/agrarian/gamepay-v1.sock");
+        if (!client.waitForConnected(1000)) return 15;
+        const auto res = Exchange(client, R"({"id":"1","method":"discover","params":{}})");
+        if (!res.isObject() || res["result"]["wallets"][0]["network"].getValStr() != "main") return 16;
+        const auto unauth = Exchange(client, R"({"id":"2","method":"balance","params":{}})");
+        if (!unauth.isObject() || unauth["error"]["code"].getValStr() != "PAIRING_REQUIRED") return 17;
+    }
+    SelectParams(CBaseChainParams::TESTNET);
+    if (GamePaymentBroker::IsEnabledForCurrentNetwork()) return 18;
     SelectParams(CBaseChainParams::REGTEST);
+    mapArgs.erase("-gamepayregtest");
+    if (GamePaymentBroker::IsEnabledForCurrentNetwork()) return 19;
+    mapArgs.erase("-gamepay");
+    mapArgs["-gamepayregtest"] = "1";
     CCoinsView base;
     CCoinsViewCache cache(&base);
     pcoinsTip = &cache;
@@ -116,7 +135,7 @@ int runGamePaymentBrokerTests()
     if (!res.isObject() || res["result"]["wallet_balance_atoms"].getValStr() != "0") return 12;
     res = Exchange(client, R"({"id":"7","method":"prepare","params":{"trade_id":"unavailable","wallet_id":"desktop-wallet","network":"main","seller_address":"example","amount_atoms":"1"}})");
     if (!res.isObject() || res["error"]["code"].getValStr() != "WRONG_NETWORK") return 13;
-    std::cout << "Qt regtest broker: mainnet disabled, discovery, pairing, balance, and wrong-network rejection passed\n";
+    std::cout << "Qt broker: mainnet opt-in, network separation, discovery, pairing and balance passed\n";
     return 0;
 }
 #else

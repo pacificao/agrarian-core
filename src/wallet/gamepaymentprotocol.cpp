@@ -185,7 +185,8 @@ bool Handshake::Verify(const std::string& id, const std::string& proof, Monotoni
 bool PairingRegistry::IssueAfterConsent(const WalletScope& scope, PairingGrant& out)
 {
     out = PairingGrant{};
-    if (scope.network != "regtest" || !AsciiToken(scope.walletId, 128) || records.size() >= 32)
+    if ((network != "main" && network != "regtest") || scope.network != network ||
+        !AsciiToken(scope.walletId, 128) || records.size() >= 32)
         return false;
     std::array<unsigned char, 16> bytes{};
     Secret secret(32);

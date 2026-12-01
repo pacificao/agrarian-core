@@ -32,7 +32,6 @@
 
 namespace {
 constexpr char WALLET_ID[] = "desktop-wallet";
-constexpr char NETWORK[] = "regtest";
 
 std::string Parameter(const gamepay::Request& request, const char* name)
 {
@@ -76,13 +75,13 @@ bool PromptForApproval(CWallet& wallet, const QString& title, const QString& sum
     return approved;
 }
 
-bool ApproveSeller(CWallet& wallet, const std::string& tradeId, SecureString& passphrase)
+bool ApproveSeller(CWallet& wallet, const std::string& tradeId, const QString& network, SecureString& passphrase)
 {
     // The wallet separately validates the UUID before reading or signing.
     if (tradeId.size() != 36 || tradeId.find_first_not_of("0123456789abcdef-") != std::string::npos) return false;
     return PromptForApproval(wallet, QObject::tr("Approve a game receiving address"),
-        QObject::tr("Allow this local game to request proof of a receiving address on regtest?\n\nTrade: %1\nNo funds will be sent.")
-            .arg(QString::fromStdString(tradeId)), passphrase);
+        QObject::tr("Allow this local game to request proof of a receiving address on %1?\n\nTrade: %2\nNo funds will be sent.")
+            .arg(network, QString::fromStdString(tradeId)), passphrase);
 }
 
 bool ParseGameAmount(const std::string& text, CAmount& amount)
@@ -110,8 +109,9 @@ UniValue PaymentStatus(const std::string& trade, const uint256& txid, GamePaymen
 
 struct GamePaymentBroker::State {
     CWallet& wallet;
+    const std::string network{Params().NetworkIDString()};
     QTimer timer;
-    gamepay::PairingRegistry pairs;
+    gamepay::PairingRegistry pairs{network};
     std::unique_ptr<gamepay::LocalSession> session;
     gamepay::FrameDecoder decoder;
     std::unique_ptr<GamePaymentDraft> draft;
@@ -149,7 +149,7 @@ struct GamePaymentBroker::State {
 
     bool Start()
     {
-        if (Params().NetworkIDString() != NETWORK || !GetBoolArg("-gamepayregtest", false)) return false;
+        if (!IsEnabledForCurrentNetwork() || network != Params().NetworkIDString()) return false;
 #if defined(_WIN32)
         reader.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         writer.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -263,7 +263,7 @@ struct GamePaymentBroker::State {
         result.pushKV("status", "review_required");
         result.pushKV("trade_id", quote.tradeId);
         result.pushKV("quote_id", quote.quoteId.GetHex());
-        result.pushKV("network", NETWORK);
+        result.pushKV("network", network);
         result.pushKV("seller_address", draftAddress);
         result.pushKV("amount_atoms", std::to_string(quote.sellerAtoms));
         result.pushKV("fee_atoms", std::to_string(quote.feeAtoms));
@@ -289,7 +289,7 @@ struct GamePaymentBroker::State {
             CBitcoinAddress address(text);
             CAmount amount = 0;
             if (!address.IsValid(Params()) || address.ToString() != text)
-                return Failure("INVALID_ADDRESS", "Use a canonical recipient address on regtest.");
+                return Failure("INVALID_ADDRESS", "Use a canonical recipient address on this wallet’s network.");
             if (!ParseGameAmount(Parameter(request, "amount_atoms"), amount))
                 return Failure("INVALID_AMOUNT", "Enter a positive integer number of atoms.");
             const auto seller = GetScriptForDestination(address.Get());
@@ -340,7 +340,10 @@ struct GamePaymentBroker::State {
             }
 
             const auto& quote = draft->quote;
-            const QString summary = QObject::tr("Approve this regtest payment?\n\nTrade: %1\nRecipient: %2\nAmount: %3 AGR\nNetwork fee: %4 AGR\nTotal debit: %5 AGR")
+            const QString heading = network == "main"
+                ? QObject::tr("Mainnet payment: this spends real AGR and cannot be undone.")
+                : QObject::tr("Regtest payment: no real AGR will be spent.");
+            const QString summary = heading + QObject::tr("\n\nTrade: %1\nRecipient: %2\nAmount: %3 AGR\nNetwork fee: %4 AGR\nTotal debit: %5 AGR")
                 .arg(QString::fromStdString(trade), QString::fromStdString(draftAddress),
                      QString::fromStdString(FormatMoney(quote.sellerAtoms)), QString::fromStdString(FormatMoney(quote.feeAtoms)),
                      QString::fromStdString(FormatMoney(quote.debitAtoms)));
@@ -413,7 +416,7 @@ struct GamePaymentBroker::State {
         if (request.method == "discover") {
             UniValue offered(UniValue::VOBJ), wallets(UniValue::VARR);
             offered.pushKV("wallet_id", WALLET_ID);
-            offered.pushKV("network", NETWORK);
+            offered.pushKV("network", network);
             wallets.push_back(offered);
             result.pushKV("wallets", wallets);
             result.pushKV("protocol", "agr-game-pay/1");
@@ -421,12 +424,12 @@ struct GamePaymentBroker::State {
             if (Parameter(request, "wallet_id") != WALLET_ID) return Failure("WRONG_WALLET", "Select the running wallet.");
             const QPointer<QTimer> alive(&timer);
             const auto response = QMessageBox::question(QApplication::activeWindow(), QObject::tr("Pair local game with wallet"),
-                    QObject::tr("Allow a program running under your Windows or Linux account to connect to this regtest wallet? Only approve if you just requested pairing in the game."),
+                    QObject::tr("Allow a program running under your Windows or Linux account to connect to this %1 wallet? Only approve if you just requested pairing in the game.").arg(QString::fromStdString(network)),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
             if (!alive || response != QMessageBox::Yes)
                 return Failure("CANCELLED", "Pairing was cancelled.");
             gamepay::PairingGrant grant;
-            if (!pairs.IssueAfterConsent({WALLET_ID, NETWORK}, grant)) return Failure("PAIRING_UNAVAILABLE", "Pairing is unavailable.");
+            if (!pairs.IssueAfterConsent({WALLET_ID, network}, grant)) return Failure("PAIRING_UNAVAILABLE", "Pairing is unavailable.");
             result.pushKV("status", "paired");
             result.pushKV("wallet_id", WALLET_ID);
             result.pushKV("pairing_id", grant.id);
@@ -446,7 +449,7 @@ struct GamePaymentBroker::State {
             switch (pairs.Authorize(*session, request, scope)) {
             case gamepay::DispatchResult::Allowed: break;
             case gamepay::DispatchResult::WrongWallet: return Failure("WRONG_WALLET", "This session is bound to another wallet.");
-            case gamepay::DispatchResult::WrongNetwork: return Failure("WRONG_NETWORK", "This session is bound to regtest.");
+            case gamepay::DispatchResult::WrongNetwork: return Failure("WRONG_NETWORK", "This session is bound to a different network.");
             case gamepay::DispatchResult::PairingRevoked: return Failure("PAIRING_REVOKED", "Pair the wallet again.");
             default: return Failure("PAIRING_REQUIRED", "Pair and authenticate first.");
             }
@@ -461,7 +464,7 @@ struct GamePaymentBroker::State {
                 const auto trade = Parameter(request, "trade_id");
                 SecureString passphrase;
                 const QPointer<QTimer> alive(&timer);
-                if (!ApproveSeller(wallet, trade, passphrase) || !alive) return Failure("CANCELLED", "Address request cancelled.");
+                if (!ApproveSeller(wallet, trade, QString::fromStdString(network), passphrase) || !alive) return Failure("CANCELLED", "Address request cancelled.");
                 GameReceiveProof proof;
                 switch (wallet.GetRegtestGameReceiveProof(trade, Parameter(request, "challenge"), proof, &passphrase)) {
                 case GameReceiveResult::Ready: break;
@@ -486,3 +489,10 @@ struct GamePaymentBroker::State {
 GamePaymentBroker::GamePaymentBroker(CWallet& wallet) : state(std::make_unique<State>(wallet)) {}
 GamePaymentBroker::~GamePaymentBroker() = default;
 bool GamePaymentBroker::Start() { return state->Start(); }
+
+bool GamePaymentBroker::IsEnabledForCurrentNetwork()
+{
+    const auto& chain = Params();
+    return IsGamePaymentWalletNetworkEnabled(chain) &&
+        (chain.NetworkID() == CBaseChainParams::MAIN || GetBoolArg("-gamepayregtest", false));
+}

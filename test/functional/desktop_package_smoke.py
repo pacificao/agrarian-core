@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -27,7 +28,7 @@ def wait_for(check, proc, timeout=90):
             return check()
         except (URLError, ConnectionError, TimeoutError, RuntimeError):
             time.sleep(0.5)
-    raise RuntimeError("Timed out waiting for wallet RPC")
+    raise RuntimeError("Timed out waiting for wallet")
 
 
 def test(qt, daemon, root, installer=None):
@@ -61,11 +62,17 @@ def test(qt, daemon, root, installer=None):
             raise RuntimeError(f"{method}: {message['error']['message']}")
         return message["result"]
 
-    def start(binary, path, *extra):
-        return subprocess.Popen([str(binary), "-regtest", f"-datadir={path}",
+    runtime_directory = root / "runtime"
+    runtime_directory.mkdir(mode=0o700)
+
+    def start(binary, path, *extra, chain="regtest"):
+        assert chain in ("main", "regtest")
+        network_arg = ["-regtest"] if chain == "regtest" else []
+        return subprocess.Popen([str(binary), *network_arg, f"-datadir={path}",
             "-server=1", "-listen=0", "-connect=0", "-dnsseed=0", "-discover=0",
             "-upnp=0", "-listenonion=0", "-staking=0", "-keypool=5", "-par=1",
-            "-rpcbind=127.0.0.1", f"-rpcport={port}", *extra])
+            "-rpcbind=127.0.0.1", f"-rpcport={port}", *extra],
+            env={**os.environ, "XDG_RUNTIME_DIR": str(runtime_directory)})
 
     def stop(proc):
         if proc.poll() is None:
@@ -89,6 +96,81 @@ def test(qt, daemon, root, installer=None):
 
     def digest(path):
         return hashlib.sha256(path.read_bytes()).digest()
+
+    def exercise_mainnet_discovery():
+        # Empty datadirs with outbound and inbound P2P disabled. The only IPC
+        # request is unauthenticated discovery; this test cannot submit AGR.
+        if os.name == "nt":
+            identity = subprocess.check_output(["whoami", "/logonid"], text=True, timeout=10)
+            sid = re.search(r"S-1-5-5-[0-9]+-[0-9]+", identity)
+            assert sid, "Could not identify the Windows logon session"
+            pipe = r"\\.\pipe\Agrarian.Core.GamePay.v1." + sid.group()
+
+        def connect():
+            if os.name == "nt":
+                return open(pipe, "r+b", buffering=0)
+            sock = socket.socket(socket.AF_UNIX)
+            try:
+                sock.settimeout(5)
+                sock.connect(str(runtime_directory / "agrarian" / "gamepay-v1.sock"))
+                return sock
+            except OSError:
+                sock.close()
+                raise
+
+        # A regtest opt-in must never enable a mainnet listener.
+        disabled = start(qt, datadir("main-disabled"), "-choosedatadir=0", "-gamepayregtest=1", chain="main")
+        try:
+            wait_for(lambda: rpc("getwalletinfo"), disabled)
+            assert rpc("getblockchaininfo")["chain"] == "main"
+            try:
+                with connect():
+                    raise AssertionError("Mainnet broker started without opt-in")
+            except FileNotFoundError:
+                pass
+        finally:
+            stop(disabled)
+
+        active = start(qt, datadir("main-enabled"), "-choosedatadir=0", "-gamepay=1", chain="main")
+        try:
+            wait_for(lambda: rpc("getwalletinfo"), active)
+            assert rpc("getblockchaininfo")["chain"] == "main"
+            assert rpc("getconnectioncount") == 0
+            assert not rpc("listtransactions")
+            request = b'{"id":"probe","method":"discover","params":{}}'
+            packet = struct.pack("<I", len(request)) + request
+
+            def connect_when_ready():
+                try:
+                    return connect()
+                except OSError as exc:
+                    raise ConnectionError("Local broker is not ready") from exc
+
+            with wait_for(connect_when_ready, active) as conn:
+                if os.name == "nt":
+                    assert conn.write(packet) == len(packet)
+                    reader = conn.read
+                else:
+                    conn.sendall(packet)
+                    reader = conn.recv
+
+                def read_exact(n):
+                    data = bytearray()
+                    while len(data) < n:
+                        part = reader(n - len(data))
+                        assert part, "Broker closed during discovery"
+                        data.extend(part)
+                    return data
+
+                count = struct.unpack("<I", read_exact(4))[0]
+                assert 0 < count <= 65536
+                response = json.loads(read_exact(count))
+                assert response["id"] == "probe"
+                assert response["result"]["protocol"] == "agr-game-pay/1"
+                assert response["result"]["wallets"] == [{"wallet_id": "desktop-wallet", "network": "main"}]
+        finally:
+            stop(active)
+        print("Packaged mainnet game broker: opt-in and discovery passed with no funds or peers")
 
     gui_directory = datadir("gui")
     gui = start(qt, gui_directory, "-choosedatadir=0")
@@ -165,6 +247,9 @@ def test(qt, daemon, root, installer=None):
         assert backup.stat().st_size > 0
     finally:
         stop(proc)
+
+    if os.environ.get("AGRARIAN_TEST_MAINNET_GAMEPAY") == "1":
+        exercise_mainnet_discovery()
 
     shutil.copyfile(backup, path / "regtest" / "wallet.dat")
     proc = start(daemon, path)

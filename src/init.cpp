@@ -459,6 +459,10 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-createwalletbackups=<n>", _("Number of automatic wallet backups (default: 10)"));
     strUsage += HelpMessageOpt("-custombackupthreshold=<n>", strprintf(_("Number of custom location backups to retain (default: %d)"), DEFAULT_CUSTOMBACKUPTHRESHOLD));
     strUsage += HelpMessageOpt("-disablewallet", _("Do not load the wallet and disable wallet RPC calls"));
+    if (mode == HMM_BITCOIN_QT) {
+        strUsage += HelpMessageOpt("-gamepay", _("Enable the local game-payment interface on mainnet; payments spend real AGR (default: off)"));
+        strUsage += HelpMessageOpt("-gamepayregtest", _("Enable the local game-payment interface on regtest only (default: off)"));
+    }
     strUsage += HelpMessageOpt("-keypool=<n>", strprintf(_("Set key pool size to <n> (default: %u)"), 100));
     if (GetBoolArg("-help-debug", false))
         strUsage += HelpMessageOpt("-mintxfee=<amt>", strprintf(_("Fees (in AGR/Kb) smaller than this are considered zero fee for transaction creation (default: %s)"),

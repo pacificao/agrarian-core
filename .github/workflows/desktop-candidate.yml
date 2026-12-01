@@ -7,6 +7,10 @@ on:
         description: Exact packaged daemon version for release validation (for example, v2.1.11)
         type: string
         required: false
+      test_mainnet_gamepay:
+        description: Test mainnet game-broker discovery offline with no funds
+        type: boolean
+        default: false
   push:
     branches: [review/desktop-opencl-mining, release/2.1.5-thermal, release/2.1.6-stake-label, release/2.1.7-stake-display, fix/cpu-mining-status, release/2.1.8-mining, release/2.1.9-sync, release/2.1.10-desktop]
 
@@ -15,6 +19,7 @@ permissions:
 
 env:
   AGRARIAN_EXPECTED_VERSION: ${{ inputs.expected_version || '' }}
+  AGRARIAN_TEST_MAINNET_GAMEPAY: ${{ inputs.test_mainnet_gamepay && '1' || '0' }}
 
 jobs:
   windows-temperature-fixtures:
@@ -172,7 +177,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/wallet-candidate"
           sha256sum -c SHA256SUMS
-          docker run --rm --env AGRARIAN_EXPECTED_VERSION -v "$PWD:/package:ro" \
+          docker run --rm --env AGRARIAN_EXPECTED_VERSION --env AGRARIAN_TEST_MAINNET_GAMEPAY -v "$PWD:/package:ro" \
             -v "$GITHUB_WORKSPACE/test/functional/desktop_package_smoke.py:/smoke.py:ro" \
             -v "$GITHUB_WORKSPACE/test/functional/first_party_pool_guard.py:/guard.py:ro" ubuntu:24.04 bash -euxc '
             apt-get update

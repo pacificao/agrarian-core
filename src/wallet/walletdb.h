@@ -53,6 +53,8 @@ bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& 
 
 bool MatchesRegtestGamePaymentApproval(const GamePaymentQuote& quote,
     const uint256& approvedQuoteId, const CTransaction& signedTx, int64_t now);
+bool IsGamePaymentWalletNetworkEnabled(const CChainParams& chain);
+
 uint256 GetGamePaymentIntent(const CChainParams& chain, const std::string& tradeId,
     const CScript& seller, CAmount sellerAtoms);
 

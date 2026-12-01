@@ -30,6 +30,15 @@ using namespace std;
 
 static uint64_t nAccountingEntryNumber = 0;
 
+bool IsGamePaymentWalletNetworkEnabled(const CChainParams& chain)
+{
+    // Unit tests exercise the regtest internals with explicit chain parameters.
+    // Mainnet additionally requires the active wallet's live-payment opt-in.
+    return chain.NetworkID() == CBaseChainParams::REGTEST ||
+        (chain.NetworkID() == CBaseChainParams::MAIN && GetBoolArg("-gamepay", false) &&
+         Params().NetworkID() == CBaseChainParams::MAIN);
+}
+
 namespace {
 constexpr size_t MAX_GAME_PAYMENT_BYTES = 100000;
 
@@ -92,7 +101,7 @@ GamePaymentJournalResult CWalletDB::ReadRegtestGameReceiveKey(const CChainParams
 {
     using Result = GamePaymentJournalResult;
     keyId.SetNull();
-    if (chain.NetworkIDString() != "regtest" || !IsGameTradeId(tradeId)) return Result::Invalid;
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || !IsGameTradeId(tradeId)) return Result::Invalid;
     const auto key = make_pair(string("gamereceive1"),
         make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
     bool notFound = false;
@@ -107,7 +116,7 @@ GamePaymentJournalResult CWalletDB::StoreRegtestGameReceiveKey(const CChainParam
     const std::string& tradeId, int64_t poolIndex, const CKeyID& keyId)
 {
     using Result = GamePaymentJournalResult;
-    if (chain.NetworkIDString() != "regtest" || !IsGameTradeId(tradeId) || poolIndex < 0 || keyId.IsNull())
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || !IsGameTradeId(tradeId) || poolIndex < 0 || keyId.IsNull())
         return Result::Invalid;
     const auto key = make_pair(string("gamereceive1"),
         make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
@@ -130,7 +139,7 @@ bool BuildRegtestGamePaymentQuote(const CChainParams& chain, const std::string& 
     out = GamePaymentQuote{};
     constexpr int64_t MAX_QUOTE_LIFETIME = 300;
     const CAmount moneyLimit = chain.MaxMoneyOut();
-    if (chain.NetworkIDString() != "regtest" || now < 0 || expiresAt <= now ||
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || now < 0 || expiresAt <= now ||
         expiresAt - now > MAX_QUOTE_LIFETIME || sellerAtoms <= 0 || sellerAtoms > moneyLimit ||
         maximumFee <= 0 || maximumFee > moneyLimit || unsignedTx.vin.empty() ||
         unsignedTx.vin.size() != walletInputValues.size() || unsignedTx.vout.empty() ||
@@ -239,7 +248,7 @@ GamePaymentJournalResult CWalletDB::PinGamePaymentIntent(const CChainParams& cha
     const uint256& intentHash)
 {
     using Result = GamePaymentJournalResult;
-    if (chain.NetworkIDString() != "regtest" || !IsGamePaymentId(chain, tradeId, intentHash)) return Result::Invalid;
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || !IsGamePaymentId(chain, tradeId, intentHash)) return Result::Invalid;
     const auto key = make_pair(string("gamepayintent1"),
         make_pair(chain.NetworkIDString(), make_pair(chain.HashGenesisBlock(), tradeId)));
     uint256 saved;
@@ -288,7 +297,7 @@ GamePaymentJournalResult CWalletDB::SealRegtestGamePaymentApproval(const CChainP
 {
     using Result = GamePaymentJournalResult;
     out = GamePaymentSeal{};
-    if (chain.NetworkIDString() != "regtest" || quote.tradeId != tradeId ||
+    if (!IsGamePaymentWalletNetworkEnabled(chain) || quote.tradeId != tradeId ||
         approvedQuoteId.IsNull() || quote.quoteId != approvedQuoteId)
         return Result::Invalid;
     const auto checkRecoveredQuote = [&](Result result) {

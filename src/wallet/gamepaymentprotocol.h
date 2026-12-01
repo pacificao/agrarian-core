@@ -98,14 +98,14 @@ class LocalSession
 
 enum class DispatchResult { Allowed, PairingRequired, PairingRevoked, WrongWallet, WrongNetwork, Invalid };
 
-// Regtest-only, memory-only registry. Run on the broker's single event thread.
+// Memory-only registry scoped to one network. Run on the broker's single event thread.
 // The OS peer check and the wallet-owned confirmation must have happened before
 // calling IssueAfterConsent. A future persistent store must protect the secrets
 // with per-user OS facilities, never a plaintext file or the generic RPC cookie.
 class PairingRegistry
 {
 public:
-    PairingRegistry() = default;
+    explicit PairingRegistry(std::string chain = "regtest") : network(std::move(chain)) {}
     PairingRegistry(const PairingRegistry&) = delete;
     PairingRegistry& operator=(const PairingRegistry&) = delete;
     bool IssueAfterConsent(const WalletScope& scope, PairingGrant& out);
@@ -121,6 +121,7 @@ private:
         WalletScope scope;
         Secret secret;
     };
+    const std::string network;
     std::map<std::string, Record> records;
 };
 
