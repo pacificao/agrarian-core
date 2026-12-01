@@ -2,11 +2,19 @@ name: Desktop wallet candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_version:
+        description: Exact packaged daemon version for release validation (for example, v2.1.11)
+        type: string
+        required: false
   push:
     branches: [review/desktop-opencl-mining, release/2.1.5-thermal, release/2.1.6-stake-label, release/2.1.7-stake-display, fix/cpu-mining-status, release/2.1.8-mining, release/2.1.9-sync, release/2.1.10-desktop]
 
 permissions:
   contents: read
+
+env:
+  AGRARIAN_EXPECTED_VERSION: ${{ inputs.expected_version || '' }}
 
 jobs:
   windows-temperature-fixtures:
@@ -164,7 +172,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/wallet-candidate"
           sha256sum -c SHA256SUMS
-          docker run --rm -v "$PWD:/package:ro" \
+          docker run --rm --env AGRARIAN_EXPECTED_VERSION -v "$PWD:/package:ro" \
             -v "$GITHUB_WORKSPACE/test/functional/desktop_package_smoke.py:/smoke.py:ro" \
             -v "$GITHUB_WORKSPACE/test/functional/first_party_pool_guard.py:/guard.py:ro" ubuntu:24.04 bash -euxc '
             apt-get update

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -30,6 +31,14 @@ def wait_for(check, proc, timeout=90):
 
 
 def test(qt, daemon, root, installer=None):
+    expected_version = os.environ.get("AGRARIAN_EXPECTED_VERSION")
+    if expected_version:
+        assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", expected_version), "Invalid expected version"
+        version_output = subprocess.run([str(daemon), "-version"], check=True, capture_output=True,
+                                        text=True, timeout=15).stdout.splitlines()
+        assert version_output and version_output[0] == f"Agrarian Core Daemon version {expected_version}", version_output[:1]
+        print(f"Packaged wallet/daemon build version: {expected_version}")
+
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
