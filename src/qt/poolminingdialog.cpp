@@ -50,6 +50,7 @@ PoolMiningDialog::PoolMiningDialog(QWidget* parent) : QDialog(parent),
     disableCpuThermal(new QCheckBox(tr("Disable CPU Thermal Guard for this run"), this)),
     disableGpuThermal(new QCheckBox(tr("Disable GPU Thermal Guard for this run"), this)),
     cpuThermal(new QLabel(this)), gpuThermal(new QLabel(this)),
+    cpuHashrate(new QLabel(tr("Not running"), this)), gpuHashrate(new QLabel(tr("Not running"), this)),
     status(new QLabel(this)), payoutAddress(new QLineEdit(this)),
     resetPayout(new QPushButton(tr("Use wallet address"), this)),
     start(new QPushButton(tr("&Start pool mining"), this)),
@@ -93,6 +94,8 @@ PoolMiningDialog::PoolMiningDialog(QWidget* parent) : QDialog(parent),
     threadCount->setRange(1, std::clamp(QThread::idealThreadCount(), 1, pooldestination::kMaxCpuThreads));
     threadCount->setValue(QSettings().value(threadSetting, 1).toInt());
     form->addRow(tr("CPU &threads:"), threadCount);
+    form->addRow(tr("CPU local hashrate:"), cpuHashrate);
+    form->addRow(tr("GPU local hashrate:"), gpuHashrate);
     cpuLimit->setObjectName(QStringLiteral("poolCpuTemperatureLimit"));
     gpuLimit->setObjectName(QStringLiteral("poolGpuTemperatureLimit"));
     cpuLimit->setRange(poolthermal::kCpuMin, poolthermal::kCpuMax);
@@ -405,6 +408,7 @@ void PoolMiningDialog::attachWorker(QProcess* worker, bool gpu)
 {
     const auto resetThermal = [this, gpu] {
         (gpu ? gpuThermal : cpuThermal)->setText(tr("Not running"));
+        (gpu ? gpuHashrate : cpuHashrate)->setText(tr("Not running"));
         (gpu ? disableGpuThermal : disableCpuThermal)->setChecked(false);
         if (!gpu) windowsProxyOverride->setChecked(false);
     };
@@ -451,6 +455,22 @@ void PoolMiningDialog::readOutput(QProcess* worker, bool gpu, bool flush)
         line.remove(colors);
         line = line.trimmed();
         if (line.isEmpty()) continue;
+        if (line.startsWith(QStringLiteral("HASHRATE ")) || line.startsWith(QStringLiteral("SHARE "))) {
+            const auto fields = line.split(QLatin1Char(' '));
+            const bool share = fields[0] == QStringLiteral("SHARE");
+            if (fields.size() != (share ? 3 : 2)) continue;
+            bool valid = false;
+            const auto rate = fields.last().toULongLong(&valid);
+            if (!valid) continue;
+            if (!share) {
+                (gpu ? gpuHashrate : cpuHashrate)->setText(tr("%L1 H/s").arg(rate));
+            } else if (fields[1] == QStringLiteral("accepted") || fields[1] == QStringLiteral("rejected")) {
+                const auto result = fields[1] == QStringLiteral("accepted") ? tr("Share accepted") : tr("Share rejected");
+                const auto sample = rate ? tr("%L1 H/s").arg(rate) : tr("measuring");
+                appendWorkerLog(gpu, tr("%1 · local rate: %2").arg(result, sample));
+            }
+            continue;
+        }
         if (line.startsWith(QStringLiteral("THERMAL "))) {
             const auto values = line.split(QLatin1Char(' '));
             if (values.size() != 5) continue;
@@ -500,9 +520,10 @@ void PoolMiningDialog::readOutput(QProcess* worker, bool gpu, bool flush)
         }
         appendWorkerLog(gpu, line);
         if (stopping || !isMining()) continue;
-        if (line.startsWith(QStringLiteral("Pool reconnecting in ")))
+        if (line.startsWith(QStringLiteral("Pool reconnecting in "))) {
+            (gpu ? gpuHashrate : cpuHashrate)->setText(tr("Reconnecting"));
             status->setText(gpu ? tr("GPU miner reconnecting to the pool…") : tr("CPU miner reconnecting to the pool…"));
-        else if (line == QStringLiteral("Pool authorized"))
+        } else if (line == QStringLiteral("Pool authorized"))
             status->setText(gpu ? tr("GPU miner authorized by the pool.") : tr("CPU miner authorized by the pool."));
     }
 }

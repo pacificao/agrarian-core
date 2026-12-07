@@ -7,6 +7,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "miner.h"
+#include "miningrate.h"
 
 #include "amount.h"
 #include "hash.h"
@@ -565,8 +566,20 @@ void IncrementExtraNonce(CBlock* pblock, CBlockIndex* pindexPrev, unsigned int& 
 //
 // Internal miner
 //
-double dHashesPerSec = 0.0;
-int64_t nHPSTimerStart = 0;
+static CCriticalSection soloHashrateMutex;
+static MiningRate soloHashrate;
+
+uint64_t GetSoloMiningHashrate()
+{
+    LOCK(soloHashrateMutex);
+    return soloHashrate.Recent(MiningRate::Now());
+}
+
+static void RecordSoloHashes(unsigned count)
+{
+    LOCK(soloHashrateMutex);
+    soloHashrate.Record(count, MiningRate::Now());
+}
 
 CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, CWallet* pwallet, bool fProofOfStake)
 {
@@ -741,12 +754,19 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
             uint256 hash;
             while (true) {
                 hash = pblock->GetHash();
+                ++nHashesDone;
                 if (hash <= hashTarget) {
                     // Found a solution
                     SetThreadPriority(THREAD_PRIORITY_NORMAL);
                     LogPrintf("BitcoinMiner:\n");
                     LogPrintf("proof-of-work found  \n  hash: %s  \ntarget: %s\n", hash.GetHex(), hashTarget.GetHex());
-                    ProcessBlockFound(pblock, *pwallet, reservekey);
+                    RecordSoloHashes(nHashesDone);
+                    nHashesDone = 0;
+                    const auto rate = GetSoloMiningHashrate();
+                    const bool accepted = ProcessBlockFound(pblock, *pwallet, reservekey);
+                    LogPrintf("Solo CPU block %s | local rate: %s\n",
+                              accepted ? "accepted by local node" : "not accepted by local node",
+                              rate ? std::to_string(rate) + " H/s" : "measuring");
                     SetThreadPriority(THREAD_PRIORITY_LOWEST);
 
                     // In regression test mode, stop mining after a block is found. This
@@ -757,34 +777,11 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     break;
                 }
                 pblock->nNonce += 1;
-                nHashesDone += 1;
                 if ((pblock->nNonce & 0xFF) == 0)
                     break;
             }
 
-            // Meter hashes/sec
-            static int64_t nHashCounter;
-            if (nHPSTimerStart == 0) {
-                nHPSTimerStart = GetTimeMillis();
-                nHashCounter = 0;
-            } else
-                nHashCounter += nHashesDone;
-            if (GetTimeMillis() - nHPSTimerStart > 4000) {
-                static CCriticalSection cs;
-                {
-                    LOCK(cs);
-                    if (GetTimeMillis() - nHPSTimerStart > 4000) {
-                        dHashesPerSec = 1000.0 * nHashCounter / (GetTimeMillis() - nHPSTimerStart);
-                        nHPSTimerStart = GetTimeMillis();
-                        nHashCounter = 0;
-                        static int64_t nLogTime;
-                        if (GetTime() - nLogTime > 30 * 60) {
-                            nLogTime = GetTime();
-                            LogPrintf("hashmeter %6.0f khash/s\n", dHashesPerSec / 1000.0);
-                        }
-                    }
-                }
-            }
+            if (nHashesDone) RecordSoloHashes(nHashesDone);
 
             // Check for stop or if block needs to be rebuilt
             boost::this_thread::interruption_point();
@@ -844,6 +841,10 @@ void GenerateBitcoins(bool fGenerate, CWallet* pwallet, int nThreads)
         minerThreads = nullptr;
     }
 
+    {
+        LOCK(soloHashrateMutex);
+        soloHashrate = {};
+    }
     if (nThreads == 0 || !fGenerate)
         return;
 

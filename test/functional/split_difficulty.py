@@ -111,6 +111,11 @@ def run(directory, delayed_modifier=False):
             assert stake["proof"] == "pos" and stake["bits"] != work_before_stake
         assert miner.rpc("gettransaction", stake_payment)["confirmations"] >= 1
         assert miner.rpc("getblocktemplate")["bits"] == work_before_stake
+        only_stake = miner.rpc("getpowhashrate", 2)
+        assert only_stake["pow_blocks"] == 0 and only_stake["hashes_per_second"] is None, only_stake
+        mixed = miner.rpc("getpowhashrate", 120)
+        assert mixed["start_height"] == ACTIVATION - 1 and mixed["pow_blocks"] == 3, mixed
+        assert mixed["seconds"] > 0 and mixed["hashes_per_second"] > 0, mixed
         following_work = miner.rpc("generate", 1)[0]
         wait_for(lambda: staker.rpc("getbestblockhash", raw=True) == following_work)
         assert miner.rpc("getblock", following_work, "true")["bits"] == work_before_stake

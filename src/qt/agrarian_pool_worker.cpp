@@ -9,6 +9,7 @@
 #include "pooltemperatures.h"
 #include "poolthermalpolicy.h"
 #include "poolwork.h"
+#include "miningrate.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -217,6 +218,13 @@ public:
                 throw RetryablePoolError("Pool did not acknowledge the last share");
             if (thermal) thermal->Poll();
             const unsigned activeThreads = thermal ? thermal->Threads() : cpuThreads;
+            if (thermal && thermal->Paused()) hashRate = {};
+            const auto now = MiningRate::Now();
+            if (now >= nextRateReport) {
+                std::printf("HASHRATE %llu\n", static_cast<unsigned long long>(hashRate.Recent(now)));
+                std::fflush(stdout);
+                nextRateReport = now + 1000;
+            }
             if (subscribed && authorized) {
                 if (thermal && thermal->Paused()) ReportMining("paused");
                 else if (!haveWork) ReportMining("awaiting-job");
@@ -228,10 +236,12 @@ public:
                                             : poolwork::ScanCpuParallel(header, job.target, nextNonce,
                                                                         thermal ? thermal->CpuBatch() : 1024, activeThreads, runningStop);
                 if (thermal) thermal->Worked();
+                if (result.tested) hashRate.Record(result.tested, MiningRate::Now());
                 nextNonce = result.nextNonce;
                 if (result.found) {
                     Require(nextRequest < 2147483647, "Pool session request limit reached");
                     pendingShare = nextRequest++;
+                    shareRate = hashRate.Recent(MiningRate::Now());
                     sinceSubmission.start();
                     Send(pendingShare, "mining.submit", {worker, job.id, QString::fromLatin1(extraNonce.toHex()),
                                               QString::fromLatin1(job.time),
@@ -265,6 +275,9 @@ private:
     Job job;
     poolwork::Header header{};
     QByteArray miningState;
+    MiningRate hashRate;
+    int64_t nextRateReport{0};
+    uint64_t shareRate{0};
 
     void ReportMining(const QByteArray& state)
     {
@@ -341,7 +354,9 @@ private:
             std::fflush(stdout);
         } else if (pendingShare && id == pendingShare) {
             pendingShare = 0;
-            std::puts(good && result.isBool() && result.toBool() ? "Share accepted" : "Share rejected");
+            const bool accepted = good && result.isBool() && result.toBool();
+            std::printf("SHARE %s %llu\n", accepted ? "accepted" : "rejected",
+                        static_cast<unsigned long long>(shareRate));
             std::fflush(stdout);
         }
     }

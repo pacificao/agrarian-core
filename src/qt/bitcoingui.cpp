@@ -243,6 +243,18 @@ BitcoinGUI::BitcoinGUI(const NetworkStyle* networkStyle, QWidget* parent) : QMai
 
     statusBar()->addWidget(progressBarLabel);
     statusBar()->addWidget(progressBar);
+#ifdef ENABLE_WALLET
+    auto* soloRate = new QLabel(this);
+    soloRate->hide();
+    statusBar()->addPermanentWidget(soloRate);
+    auto* soloRateTimer = new QTimer(soloRate);
+    connect(soloRateTimer, &QTimer::timeout, this, [this, soloRate] {
+        const bool mining = walletFrame && GetBoolArg("-gen", false);
+        soloRate->setVisible(mining);
+        if (mining) soloRate->setText(tr("Solo CPU: %L1 H/s").arg(static_cast<qulonglong>(GetSoloMiningHashrate())));
+    });
+    soloRateTimer->start(1000);
+#endif
     statusBar()->addPermanentWidget(frameBlocks);
 
     // Jump directly to tabs in RPC-console

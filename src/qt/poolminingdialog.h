@@ -56,6 +56,8 @@ private:
     QCheckBox* disableGpuThermal;
     QLabel* cpuThermal;
     QLabel* gpuThermal;
+    QLabel* cpuHashrate;
+    QLabel* gpuHashrate;
     QLabel* status;
     QLineEdit* payoutAddress;
     QPushButton* resetPayout;

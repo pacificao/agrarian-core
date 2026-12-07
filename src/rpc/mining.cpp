@@ -24,6 +24,7 @@
 #endif
 
 #include <cstdint>
+#include <algorithm>
 
 #include <boost/assign/list_of.hpp>
 
@@ -94,6 +95,49 @@ UniValue getnetworkhashps(const UniValue& params, bool fHelp)
 
     LOCK(cs_main);
     return GetNetworkHashPS(params.size() > 0 ? params[0].get_int() : 120, params.size() > 1 ? params[1].get_int() : -1);
+}
+
+UniValue getpowhashrate(const UniValue& params, bool fHelp)
+{
+    if (fHelp || params.size() > 1)
+        throw runtime_error(
+            "getpowhashrate ( blocks )\n"
+            "Estimate proof-of-work hashes per second across up to 120 recent chain blocks by default.\n"
+            "Only PoW contributes work; time between blocks of either type contributes elapsed time.\n"
+            "Returns hashes_per_second (null when fewer than three PoW blocks are sampled or no time elapsed),\n"
+            "start_height, end_height, pow_blocks, and seconds. blocks must be between 1 and 2016.\n");
+
+    const int window = params.empty() ? 120 : params[0].get_int();
+    if (window < 1 || window > 2016)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "blocks must be between 1 and 2016");
+
+    LOCK(cs_main);
+    const auto* tip = chainActive.Tip();
+    const int end = tip ? tip->nHeight : 0;
+    int start = std::max(0, end - window);
+    const int activation = Params().SplitDifficultyHeight();
+    if (activation > 0 && end >= activation) start = std::max(start, activation - 1);
+    int count = 0;
+    double work = 0;
+    int64_t earliest = tip ? tip->GetBlockTime() : 0;
+    int64_t latest = earliest;
+    for (auto* block = tip; block && block->nHeight >= start; block = block->pprev) {
+        earliest = std::min(earliest, block->GetBlockTime());
+        latest = std::max(latest, block->GetBlockTime());
+        // The oldest block is a time anchor, not work performed in the window.
+        if (block->nHeight > start && block->IsProofOfWork()) {
+            work += GetBlockProof(*block).getdouble();
+            ++count;
+        }
+    }
+    const int64_t seconds = latest - earliest;
+    UniValue result(UniValue::VOBJ);
+    result.push_back(Pair("hashes_per_second", count >= 3 && seconds > 0 ? UniValue(work / seconds) : UniValue()));
+    result.push_back(Pair("start_height", start));
+    result.push_back(Pair("end_height", end));
+    result.push_back(Pair("pow_blocks", count));
+    result.push_back(Pair("seconds", seconds));
+    return result;
 }
 
 #ifdef ENABLE_WALLET
@@ -240,9 +284,7 @@ UniValue gethashespersec(const UniValue& params, bool fHelp)
             "\nExamples:\n" +
             HelpExampleCli("gethashespersec", "") + HelpExampleRpc("gethashespersec", ""));
 
-    if (GetTimeMillis() - nHPSTimerStart > 8000)
-        return (int64_t)0;
-    return (int64_t)dHashesPerSec;
+    return static_cast<int64_t>(GetSoloMiningHashrate());
 }
 #endif
 

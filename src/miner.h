@@ -32,7 +32,6 @@ void UpdateTime(CBlockHeader* block, const CBlockIndex* pindexPrev);
 
 void BitcoinMiner(CWallet* pwallet, bool fProofOfStake);
 
-extern double dHashesPerSec;
-extern int64_t nHPSTimerStart;
+uint64_t GetSoloMiningHashrate();
 
 #endif // AGRARIAN_BITCOIN_MINER_H

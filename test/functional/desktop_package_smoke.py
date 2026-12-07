@@ -231,7 +231,11 @@ def test(qt, daemon, root, installer=None):
             install_again(2)
             assert proc.poll() is None
         address = rpc("getnewaddress")
+        empty_rate = rpc("getpowhashrate", 10)
+        assert empty_rate["pow_blocks"] == 0 and empty_rate["hashes_per_second"] is None, empty_rate
         assert len(rpc("generate", 101, timeout=90)) == 101
+        mined_rate = rpc("getpowhashrate", 10)
+        assert mined_rate["end_height"] == 101 and mined_rate["pow_blocks"] == 10, mined_rate
         txid = rpc("sendtoaddress", address, 1)
         rpc("generate", 1)
         assert rpc("gettransaction", txid)["confirmations"] == 1

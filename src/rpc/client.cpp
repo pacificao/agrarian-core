@@ -36,6 +36,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
         {"generate", 0},
         {"getnetworkhashps", 0},
         {"getnetworkhashps", 1},
+        {"getpowhashrate", 0},
         {"sendtoaddress", 1},
         {"sendtoaddressix", 1},
         {"settxfee", 0},
