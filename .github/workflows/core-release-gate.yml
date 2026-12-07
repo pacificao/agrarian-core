@@ -1,0 +1,31 @@
+name: Core release source gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  source-and-hybrid-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require stable release tags to come from main
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main ||
+              { echo 'Merge the exact stable release source into main before tagging.' >&2; exit 1; }
+          fi
+      - name: Run the offline hybrid fork-choice tests
+        run: python3 -B test/functional/test_hybrid_branch_model.py

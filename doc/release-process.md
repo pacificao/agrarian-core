@@ -1,6 +1,19 @@
 Release Process
 ====================
 
+## Stable Agrarian Core releases
+
+1. Merge the exact stable release candidate source into the public `main`
+   branch. Run the pull-request checks before merging. Do not tag a separate
+   release-only commit.
+2. Verify the candidate commit is on remote `main`, then sign and push the
+   stable tag. The **Core release source gate** checks that the stable tag
+   resolves to a commit on public `main`. Do not move a published tag.
+3. Run **Desktop wallet candidate** against that exact tag. Require both
+   Windows and Linux installed-package tests and sign the checksum manifest
+   only for the artifacts from that tested run. Do not publish if the source
+   gate or either package test fails.
+
 ## Branch updates
 
 ### Before every release candidate

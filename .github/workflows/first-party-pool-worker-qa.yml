@@ -1,6 +1,8 @@
 name: First-party pool worker QA
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [review/desktop-opencl-mining, release/2.1.5-thermal, release/2.1.6-stake-label]
     paths:
