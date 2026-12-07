@@ -113,6 +113,10 @@ def test_thermal_pause(binary):
             stdout, _ = process.communicate(timeout=5)
             for status in (b"THERMAL unavailable", b"THERMAL normal", b"THERMAL cooling", b"THERMAL throttling"):
                 assert status in stdout, stdout
+            rates = [line.split()[-1] for line in stdout.splitlines() if line.startswith(b"HASHRATE ")]
+            assert rates and all(rate.isdigit() for rate in rates), stdout
+            accepted = [line.split()[-1] for line in stdout.splitlines() if line.startswith(b"SHARE accepted ")]
+            assert len(accepted) == 1 and accepted[0].isdigit(), stdout
 
 
 def test_windows_thermal_proxy_policy(binary):
