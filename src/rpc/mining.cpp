@@ -115,7 +115,9 @@ UniValue getpowhashrate(const UniValue& params, bool fHelp)
     const auto* tip = chainActive.Tip();
     const int end = tip ? tip->nHeight : 0;
     int start = std::max(0, end - window);
-    const int activation = Params().SplitDifficultyHeight();
+    // Use the active network rules, including an explicitly configured
+    // regtest activation, rather than only the static chain parameter.
+    const int activation = HybridConsensusHeight();
     if (activation > 0 && end >= activation) start = std::max(start, activation - 1);
     int count = 0;
     double work = 0;
