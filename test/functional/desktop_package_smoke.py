@@ -35,8 +35,11 @@ def test(qt, daemon, root, installer=None):
     expected_version = os.environ.get("AGRARIAN_EXPECTED_VERSION")
     if expected_version:
         assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", expected_version), "Invalid expected version"
-        version_output = subprocess.run([str(daemon), "-version"], check=True, capture_output=True,
-                                        text=True, timeout=15).stdout.splitlines()
+        # The legacy daemon's informational -version path prints normally
+        # but returns 1. Require the exact banner and reject unexpected errors.
+        version = subprocess.run([str(daemon), "-version"], capture_output=True, text=True, timeout=15)
+        assert version.returncode in (0, 1) and not version.stderr.strip(), (version.returncode, version.stderr)
+        version_output = version.stdout.splitlines()
         assert version_output and version_output[0] == f"Agrarian Core Daemon version {expected_version}", version_output[:1]
         print(f"Packaged wallet/daemon build version: {expected_version}")
 
