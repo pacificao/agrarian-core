@@ -129,6 +129,7 @@ BITCOIN_CORE_H = \
   masternodeconfig.h \
   merkleblock.h \
   miner.h \
+  miningrate.h \
   mruset.h \
   netbase.h \
   net.h \

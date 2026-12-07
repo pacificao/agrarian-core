@@ -27,7 +27,7 @@ def submit_known_block(receiver, source, block_hash):
     assert raw_block(receiver, block_hash) == raw
 
 
-def run(directory, delayed_modifier=False):
+def run(directory, delayed_modifier=False, hashrate_only=False):
     enabled = ENABLED + (("-regtestbranchstakemodifier",) if delayed_modifier else ())
     rival_flags = enabled + ("-txindex=0",)
     miner = Node(directory / "miner", network="regtest")
@@ -111,6 +111,15 @@ def run(directory, delayed_modifier=False):
             assert stake["proof"] == "pos" and stake["bits"] != work_before_stake
         assert miner.rpc("gettransaction", stake_payment)["confirmations"] >= 1
         assert miner.rpc("getblocktemplate")["bits"] == work_before_stake
+        only_stake = miner.rpc("getpowhashrate", 2)
+        assert only_stake["pow_blocks"] == 0 and only_stake["hashes_per_second"] is None, only_stake
+        mixed = miner.rpc("getpowhashrate", 120)
+        assert mixed["start_height"] == ACTIVATION - 1 and mixed["pow_blocks"] == 3, mixed
+        assert mixed["seconds"] > 0 and mixed["hashes_per_second"] > 0, mixed
+        assert isinstance(miner.rpc("getnetworkhashps", 120), int)
+        print("PoW-only hashrate excludes PoS work on a mixed chain; legacy RPC remains available.", flush=True)
+        if hashrate_only:
+            return
         following_work = miner.rpc("generate", 1)[0]
         wait_for(lambda: staker.rpc("getbestblockhash", raw=True) == following_work)
         assert miner.rpc("getblock", following_work, "true")["bits"] == work_before_stake
@@ -243,6 +252,7 @@ def run(directory, delayed_modifier=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--delayed-modifier", action="store_true")
+    parser.add_argument("--hashrate-only", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="agrarian-split-difficulty-") as work:
-        run(Path(work), args.delayed_modifier)
+        run(Path(work), args.delayed_modifier, args.hashrate_only)

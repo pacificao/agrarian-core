@@ -39,5 +39,7 @@ objects+=("$dest/sha256.o")
 "$dest/poolframes-test"
 "${CXX:-c++}" -std=c++17 -O2 -I"$root/src" "$root/test/functional/poolthermal_test.cpp" -o "$dest/poolthermal-test"
 "$dest/poolthermal-test"
+"${CXX:-c++}" -std=c++17 -O2 -I"$root/src" "$root/test/functional/miningrate_test.cpp" -o "$dest/miningrate-test"
+"$dest/miningrate-test"
 python3 -B "$root/test/functional/first_party_pool_guard.py" "$dest/agrarian-pool-worker"
 printf 'First-party staged worker validated: %s\n' "$dest/agrarian-pool-worker"
