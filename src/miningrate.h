@@ -169,8 +169,10 @@ private:
         if (!elapsedMs)
             return 0;
         const long double rate = hashes * 1000.0L / elapsedMs;
-        return rate >= static_cast<long double>(std::numeric_limits<uint64_t>::max()) ?
-            std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(rate);
+        // RPC callers expose the local rate as a signed JSON integer. Keep
+        // the meter's upper bound representable by that unchanged schema.
+        const auto maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+        return rate >= static_cast<long double>(maximum) ? maximum : static_cast<uint64_t>(rate);
     }
 
     std::array<long double, kBucketCount> buckets{};

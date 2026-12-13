@@ -131,6 +131,10 @@ int main()
     assert(limits.Recent(2000) >= halfMax - roundingTolerance &&
            limits.Recent(2000) <= halfMax + roundingTolerance);
     limits.Record(1, std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max());
+    MiningRate rpcLimit;
+    rpcLimit.Record(std::numeric_limits<uint64_t>::max(), 0, 1);
+    rpcLimit.Record(std::numeric_limits<uint64_t>::max(), 2000, 2001);
+    assert(rpcLimit.Recent(2001) == static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
 
     // Concurrent producer and query stress with caller-managed synchronization.
     MiningRate shared;
