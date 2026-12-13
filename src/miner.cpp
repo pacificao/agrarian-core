@@ -575,10 +575,10 @@ uint64_t GetSoloMiningHashrate()
     return soloHashrate.Recent(MiningRate::Now());
 }
 
-static void RecordSoloHashes(unsigned count)
+static void RecordSoloHashes(unsigned count, int64_t batchStarted, int64_t batchFinished)
 {
     LOCK(soloHashrateMutex);
-    soloHashrate.Record(count, MiningRate::Now());
+    soloHashrate.Record(count, batchStarted, batchFinished);
 }
 
 CBlockTemplate* CreateNewBlockWithKey(CReserveKey& reservekey, CWallet* pwallet, bool fProofOfStake)
@@ -750,6 +750,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
         uint256 hashTarget = uint256().SetCompact(pblock->nBits);
         while (true) {
             unsigned int nHashesDone = 0;
+            const auto batchStarted = MiningRate::Now();
 
             uint256 hash;
             while (true) {
@@ -760,7 +761,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     SetThreadPriority(THREAD_PRIORITY_NORMAL);
                     LogPrintf("BitcoinMiner:\n");
                     LogPrintf("proof-of-work found  \n  hash: %s  \ntarget: %s\n", hash.GetHex(), hashTarget.GetHex());
-                    RecordSoloHashes(nHashesDone);
+                    RecordSoloHashes(nHashesDone, batchStarted, MiningRate::Now());
                     nHashesDone = 0;
                     const auto rate = GetSoloMiningHashrate();
                     const bool accepted = ProcessBlockFound(pblock, *pwallet, reservekey);
@@ -781,7 +782,7 @@ void BitcoinMiner(CWallet* pwallet, bool fProofOfStake)
                     break;
             }
 
-            if (nHashesDone) RecordSoloHashes(nHashesDone);
+            if (nHashesDone) RecordSoloHashes(nHashesDone, batchStarted, MiningRate::Now());
 
             // Check for stop or if block needs to be rebuilt
             boost::this_thread::interruption_point();
