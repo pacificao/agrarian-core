@@ -35,7 +35,7 @@ docker run --rm --gpus all --network none \
   --name agrarian-miningrate-gpu-qa \
   --label org.pacificao.purpose="isolated loopback GPU MiningRate regression test" \
   -v /mnt/user/appdata/agrarian-miningrate-gpu-qa/source:/src:ro \
-  -v /mnt/user/appdata/agrarian-miningrate-gpu-qa/kernel:/kernel:ro \
+  -v /mnt/user/appdata/agrarian-miningrate-gpu-qa/kernel/staged:/kernel:ro \
   pacificao/agrarian-miningrate-gpu-qa:ubuntu24.04
 ```
 
