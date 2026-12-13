@@ -147,7 +147,7 @@ int main()
                 std::lock_guard<std::mutex> guard(lock);
                 shared.Record(1, 0, 2000);
                 const auto rate = shared.Recent(2000);
-        if (rate > 4000)
+                if (rate > 4000)
                     failed = true;
             }
         });
