@@ -16,7 +16,7 @@ from pathlib import Path
 
 FIXTURE = "G" + "R" * 33
 ROOT = Path("/src")
-KERNEL = Path("/qa/quark-screen.cl")
+KERNEL = Path("/kernel/quark-screen.cl")
 
 
 def build_worker(output: Path) -> Path:
@@ -46,7 +46,7 @@ def send(conn: socket.socket, message: dict) -> None:
 
 def main() -> None:
     if not (ROOT / "src" / "miningrate.h").is_file() or not KERNEL.is_file():
-        raise SystemExit("Mount the reviewed Agrarian source at /src and pinned kernel at /qa/quark-screen.cl")
+        raise SystemExit("Mount the reviewed Agrarian source at /src and pinned kernel at /kernel/quark-screen.cl")
     with tempfile.TemporaryDirectory(prefix="agrarian-miningrate-gpu-") as temp:
         worker = build_worker(Path(temp))
         listener = socket.socket()
