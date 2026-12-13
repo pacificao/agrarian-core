@@ -232,11 +232,13 @@ public:
             if (subscribed && authorized && haveWork && !pendingShare && activeThreads) {
                 ReportMining(scanner ? QByteArray("hashing") : QByteArray("hashing ") + QByteArray::number(activeThreads) +
                     ' ' + QByteArray::number(cpuThreads) + ' ' + (thermal ? thermal->Reading() : "unrestricted"));
+                const auto batchStarted = MiningRate::Now();
                 const auto result = scanner ? scanner->Scan(header, job.target, nextNonce)
                                             : poolwork::ScanCpuParallel(header, job.target, nextNonce,
                                                                         thermal ? thermal->CpuBatch() : 1024, activeThreads, runningStop);
+                const auto batchFinished = MiningRate::Now();
                 if (thermal) thermal->Worked();
-                if (result.tested) hashRate.Record(result.tested, MiningRate::Now());
+                if (result.tested) hashRate.Record(result.tested, batchStarted, batchFinished);
                 nextNonce = result.nextNonce;
                 if (result.found) {
                     Require(nextRequest < 2147483647, "Pool session request limit reached");
