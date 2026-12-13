@@ -14,4 +14,5 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /qa
+COPY miningrate_opencl_loopback.py /qa/miningrate_opencl_loopback.py
 ENTRYPOINT ["python3", "/qa/miningrate_opencl_loopback.py"]
