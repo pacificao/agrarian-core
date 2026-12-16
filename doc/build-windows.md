@@ -1,4 +1,4 @@
-Copyright (c) 2022-2036 Agrarian Developers
+Copyright (c) 2022-2026 Agrarian Developers
 
 ============================================================
                 Agrarian Core – Windows Build Notes
